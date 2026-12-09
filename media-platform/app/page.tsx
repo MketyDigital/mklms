@@ -6,10 +6,10 @@ import { getBillingTerms,getSetting } from "../src/lib/operator-settings";
 export const dynamic = "force-dynamic";
 
 export const metadata:Metadata={
-  title:"Managed Media Storage & Fast File Delivery",
+  title:"Digital Asset Management & Fast File Delivery",
   description:"Upload images, videos and files, organize them in one place, and use fast Mkety Media links across websites, apps and campaigns.",
   alternates:{canonical:"/"},
-  openGraph:{url:"/",title:"Mkety Media — Managed Media Storage & Fast File Delivery"},
+  openGraph:{url:"/",title:"Mkety Media — Digital Asset Management & Fast File Delivery"},
 };
 
 function gb(bytes:number){return Math.round(Number(bytes)/1024**3);}
