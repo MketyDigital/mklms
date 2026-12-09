@@ -2,19 +2,19 @@ import type { Metadata, Viewport } from "next";
 import "./globals.css";
 
 const base="https://media.mkety.com";
-const description="Managed media storage and fast file delivery for websites, apps, landing pages and business content.";
+const description="Digital asset management and fast file delivery for websites, apps, landing pages and business content.";
 
 export const metadata:Metadata={
   metadataBase:new URL(base),
   title:{
-    default:"Mkety Media — Managed Media Storage & Fast File Delivery",
+    default:"Mkety Media — Digital Asset Management & Fast File Delivery",
     template:"%s | Mkety Media",
   },
   description,
   applicationName:"Mkety Media",
   category:"technology",
   keywords:[
-    "managed media storage",
+    "digital asset management",
     "business file hosting",
     "image hosting",
     "video hosting",
@@ -40,13 +40,13 @@ export const metadata:Metadata={
     locale:"en_US",
     url:base,
     siteName:"Mkety Media",
-    title:"Mkety Media — Managed Media Storage & Fast File Delivery",
+    title:"Mkety Media — Digital Asset Management & Fast File Delivery",
     description,
-    images:[{url:"/opengraph-image",width:1200,height:630,alt:"Mkety Media — managed media storage and delivery"}],
+    images:[{url:"/opengraph-image",width:1200,height:630,alt:"Mkety Media — digital asset management and delivery"}],
   },
   twitter:{
     card:"summary_large_image",
-    title:"Mkety Media — Managed Media Storage & Fast File Delivery",
+    title:"Mkety Media — Digital Asset Management & Fast File Delivery",
     description,
     images:["/twitter-image"],
   },
@@ -90,7 +90,7 @@ const structuredData={
       description,
       publisher:{"@id":"https://mkety.com/#organization"},
       featureList:[
-        "Managed image, video and file storage",
+        "Image, video and file management",
         "Cached media delivery",
         "Usage and limit dashboard",
         "Full-library export",
