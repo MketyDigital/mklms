@@ -1,6 +1,6 @@
 import { ImageResponse } from "next/og";
 
-export const alt="Mkety Media — managed media storage and delivery";
+export const alt="Mkety Media — digital asset management and delivery";
 export const size={width:1200,height:630};
 export const contentType="image/png";
 
@@ -17,7 +17,7 @@ export default function OpenGraphImage(){
       </div>
       <div style={{display:"flex",flexDirection:"column",maxWidth:980}}>
         <div style={{fontSize:68,lineHeight:1.05,fontWeight:800,letterSpacing:"-2px"}}>Store your media. Use it anywhere.</div>
-        <div style={{fontSize:30,lineHeight:1.35,color:"#c7c7d1",marginTop:26}}>Managed image, video and file storage with fast delivery, predictable plans and custom options for business.</div>
+        <div style={{fontSize:30,lineHeight:1.35,color:"#c7c7d1",marginTop:26}}>Image, video and file management with fast delivery, predictable plans and custom options for business.</div>
       </div>
       <div style={{display:"flex",justifyContent:"space-between",fontSize:22,color:"#a4a4ad"}}>
         <div>media.mkety.com</div>
