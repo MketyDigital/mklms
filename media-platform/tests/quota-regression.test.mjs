@@ -120,3 +120,36 @@ test("delivery ledger atomically caps both dimensions and honors custom and add-
  assert.equal(totals.reserved_bytes,110);
  assert.equal(totals.reserved_requests,4);
 });
+
+test("multipart part allocation stops when tenant is suspended or subscription expires",()=>{
+ const db=fixture();
+ db.exec("INSERT INTO media_buckets(id,tenant_id,slug,pool_key,prefix) VALUES ('b','t','files','r2-global','p/'); INSERT INTO media_quota_reservations(id,tenant_id,bucket_id,reservation_key,reserved_bytes,expires_at) VALUES ('r','t','b','o',100,'2099-01-01');");
+ const q=db.prepare(sql("app/api/uploads/r2/part/route.ts","INSERT INTO media_upload_parts"));
+ const allocate=()=>q.run("r",1,50,"r","t",50,1).changes;
+ db.exec("UPDATE media_tenants SET status='suspended' WHERE id='t'");
+ assert.equal(allocate(),0);
+ db.exec("UPDATE media_tenants SET status='active' WHERE id='t'; UPDATE media_subscriptions SET current_period_end='2000-01-01' WHERE tenant_id='t'");
+ assert.equal(allocate(),0);
+ db.exec("UPDATE media_subscriptions SET current_period_end='2099-01-01' WHERE tenant_id='t'");
+ assert.equal(allocate(),1);
+});
+
+test("presigned finalization retry never increments upload usage twice",()=>{
+ const db=fixture();
+ db.exec("INSERT INTO media_buckets(id,tenant_id,slug,pool_key,prefix) VALUES ('b','t','files','r2-global','p/'); INSERT INTO media_objects(id,bucket_id,object_key,content_type,size_bytes,status) VALUES ('o','b','obj','image/png',100,'pending'); INSERT INTO media_quota_reservations(id,tenant_id,bucket_id,reservation_key,reserved_bytes,expires_at) VALUES ('r','t','b','o',100,'2099-01-01');");
+ const path="app/api/uploads/finalize/route.ts";
+ const count=db.prepare(sql(path,"INSERT INTO media_usage_daily"));
+ const ready=db.prepare(sql(path,"UPDATE media_objects SET status='ready'"));
+ const commit=db.prepare(sql(path,"UPDATE media_quota_reservations SET committed_at"));
+ function finish(){
+  db.exec("BEGIN");
+  const result=[count.run("t","r").changes,ready.run(100,"etag","o","r").changes,commit.run("r").changes];
+  db.exec("COMMIT");
+  return result;
+ }
+ assert.deepEqual(finish(),[1,1,1]);
+ assert.deepEqual(finish(),[0,0,0]);
+ assert.equal(db.prepare("SELECT uploads FROM media_usage_daily WHERE tenant_id='t'").get().uploads,1);
+ assert.equal(db.prepare("SELECT status FROM media_objects WHERE id='o'").get().status,"ready");
+ assert.ok(!read(path).includes("provider.deleteObject("));
+});
