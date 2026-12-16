@@ -37,3 +37,34 @@ jobs:
           query "SELECT COUNT(*) AS tenants_over_bucket_limit FROM media_tenants t JOIN media_plans p ON p.code=t.plan_code LEFT JOIN media_tenant_commercial_terms c ON c.tenant_id=t.id WHERE (SELECT COUNT(*) FROM media_buckets b WHERE b.tenant_id=t.id)>COALESCE(c.logical_buckets,p.logical_buckets)"
           query "SELECT COUNT(*) AS tenants_over_seat_limit FROM media_tenants t JOIN media_plans p ON p.code=t.plan_code LEFT JOIN media_tenant_commercial_terms c ON c.tenant_id=t.id WHERE (SELECT COUNT(*) FROM media_memberships m WHERE m.tenant_id=t.id)>COALESCE(c.team_seats,p.team_seats)"
           query "SELECT COUNT(*) AS tenants_over_storage_limit FROM media_tenants t JOIN media_plans p ON p.code=t.plan_code LEFT JOIN media_tenant_commercial_terms c ON c.tenant_id=t.id WHERE (SELECT COALESCE(SUM(o.size_bytes),0) FROM media_objects o JOIN media_buckets b ON b.id=o.bucket_id WHERE b.tenant_id=t.id AND o.status='ready')>COALESCE(c.storage_bytes,p.storage_bytes)+(SELECT COALESCE(SUM(a.storage_bytes),0) FROM media_tenant_addons a WHERE a.tenant_id=t.id AND datetime(a.starts_at)<=datetime('now') AND datetime(a.ends_at)>datetime('now'))"
+          # Read native R2 metadata directly, never fetch customer file contents.
+          # Keep identifiers in runner memory and print only aggregate results.
+          umask 077
+          temp=$(mktemp -d)
+          trap 'rm -rf "$temp"' EXIT
+          query "SELECT b.prefix||o.object_key AS storage_key,o.size_bytes AS size_bytes FROM media_objects o JOIN media_buckets b ON b.id=o.bucket_id WHERE o.status='ready' AND b.pool_key='r2-global' ORDER BY o.id LIMIT 501" >"$temp/expected.json"
+          python3 - "$temp/expected.json" <<'PY'
+          import json, os, sys, urllib.request, urllib.parse, urllib.error
+          expected=json.load(open(sys.argv[1]))
+          if len(expected)>500:
+              raise SystemExit("Audit bounded to 500 ready R2 objects; pagination required")
+          account=os.environ["CLOUDFLARE_ACCOUNT_ID"]
+          token=os.environ["CLOUDFLARE_API_TOKEN"]
+          base=f"https://api.cloudflare.com/client/v4/accounts/{account}/r2/buckets/mkety-media-storage/objects"
+          checked=missing=mismatch=errors=0
+          for row in expected:
+              key=urllib.parse.quote(row["storage_key"],safe="")
+              req=urllib.request.Request(base+"/"+key,headers={"Authorization":"Bearer "+token},method="HEAD")
+              try:
+                  with urllib.request.urlopen(req,timeout=15) as response:
+                      size=response.headers.get("Content-Length")
+                      if size is None: errors+=1
+                      elif int(size)!=int(row["size_bytes"]): mismatch+=1
+                      else: checked+=1
+              except urllib.error.HTTPError as exc:
+                  if exc.code==404: missing+=1
+                  else: errors+=1
+              except Exception: errors+=1
+          print(json.dumps({"r2_expected":len(expected),"r2_size_verified":checked,"r2_missing":missing,"r2_size_mismatch":mismatch,"r2_check_errors":errors}))
+          if missing or mismatch or errors: sys.exit(1)
+          PY
