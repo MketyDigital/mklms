@@ -6,6 +6,7 @@ export async function POST(request:Request){
   const user=await getCurrentUser();
   if(!user) return NextResponse.json({error:"Unauthorized"},{status:401});
 
+  if(user.role==="billing") return NextResponse.json({error:"Forbidden"},{status:403});
   const body=await request.json().catch(()=>null) as any;
   const reservationId=String(body?.reservationId||"");
   if(!reservationId) return NextResponse.json({ok:true});
