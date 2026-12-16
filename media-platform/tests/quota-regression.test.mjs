@@ -1,0 +1,49 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+
+const read=(p)=>readFileSync(new URL("../"+p,import.meta.url),"utf8");
+const sql=(p,needle)=>{const source=read(p);const match=[...source.matchAll(/db\.prepare\("([^"\n]+)"\)/g)].find(m=>m[1].includes(needle));assert.ok(match,needle);return match[1];};
+function fixture(){
+  const db=new DatabaseSync(":memory:");
+  db.exec(read("schema.d1.sql"));
+  db.exec("INSERT INTO media_tenants(id,slug,name,status,plan_code) VALUES ('t','test','Test','active','starter'); INSERT INTO media_subscriptions(tenant_id,status,current_period_end) VALUES ('t','active','2099-01-01T00:00:00Z'); INSERT INTO media_tenant_commercial_terms(tenant_id,base_plan_code,storage_bytes,max_object_bytes,logical_buckets,team_seats) VALUES ('t','starter',100,100,1,1);");
+  return db;
+}
+test("existing schema can be reapplied without changing existing account settings",()=>{
+ const db=fixture();db.exec(read("schema.d1.sql"));
+ assert.equal(db.prepare("SELECT storage_bytes FROM media_tenant_commercial_terms WHERE tenant_id='t'").get().storage_bytes,100);
+});
+test("bucket allocation checks cap and subscription inside INSERT",()=>{
+ const db=fixture();const q=db.prepare(sql("app/api/buckets/route.ts","INSERT INTO media_buckets"));
+ assert.equal(q.run("b","t","first","r2-global","p/","public","t","t").changes,1);
+ assert.equal(q.run("b2","t","second","r2-global","p2/","public","t","t").changes,0);
+ db.exec("UPDATE media_subscriptions SET current_period_end='2000-01-01' WHERE tenant_id='t'; DELETE FROM media_buckets;");
+ assert.equal(q.run("b3","t","third","r2-global","p3/","public","t","t").changes,0);
+});
+test("storage reservation cannot exceed allowance with outstanding reservations",()=>{
+ const db=fixture();db.exec("INSERT INTO media_buckets(id,tenant_id,slug,pool_key,prefix) VALUES ('b','t','files','r2-global','p/');");
+ const q=db.prepare(sql("app/api/uploads/sign/route.ts","INSERT INTO media_quota_reservations"));
+ const allocate=(id,n)=>q.run(id,"t","b",id+"obj",n,"2099-01-01","p/"+id,"t",n,n).changes;
+ assert.equal(allocate("r1",70),1);
+ assert.equal(allocate("r2",31),0);
+ assert.equal(allocate("r3",30),1);
+ assert.equal(allocate("r4",1),0);
+});
+test("multipart reservation counts each part once and rejects excessive bytes",()=>{
+ const db=fixture();db.exec("INSERT INTO media_buckets(id,tenant_id,slug,pool_key,prefix) VALUES ('b','t','files','r2-global','p/'); INSERT INTO media_quota_reservations(id,tenant_id,bucket_id,reservation_key,reserved_bytes,expires_at) VALUES ('r','t','b','o',100,'2099-01-01');");
+ const q=db.prepare(sql("app/api/uploads/r2/part/route.ts","INSERT INTO media_upload_parts"));
+ const part=(i,n)=>q.run("r",i,n,"r","t",n,i).changes;
+ assert.equal(part(1,60),1);
+ assert.equal(part(1,60),1);
+ assert.equal(part(1,50),0);
+ assert.equal(part(2,41),0);
+ assert.equal(part(2,40),1);
+});
+test("seat allocation honors effective allowance within transactional write",()=>{
+ const db=fixture();const q=db.prepare(sql("app/api/team/route.ts","INSERT INTO media_users"));
+ assert.equal(q.run("u","first","hash","t","t").changes,1);
+ db.exec("INSERT INTO media_memberships(tenant_id,user_id,role) VALUES ('t','u','owner')");
+ assert.equal(q.run("u2","second","hash","t","t").changes,0);
+});
