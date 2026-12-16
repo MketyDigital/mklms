@@ -449,3 +449,5 @@ CREATE TABLE IF NOT EXISTS media_route_sync_state (
   blocked INTEGER NOT NULL CHECK(blocked IN (0,1)),
   synced_at TEXT NOT NULL
 );
+
+CREATE INDEX IF NOT EXISTS media_paid_payment_id_idx ON media_invoices(provider_payment_id) WHERE status='paid';
