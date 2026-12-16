@@ -1,0 +1,49 @@
+name: Mkety Media operator key sync only
+on:
+  push:
+    branches: [repair/media-safe-enforcement-20261216]
+    paths: [.github/workflows/media-operator-key-sync.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: mkety-media-operator-key-sync
+  cancel-in-progress: false
+jobs:
+  sync:
+    if: github.ref == 'refs/heads/repair/media-safe-enforcement-20261216'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      MEDIA_OPERATOR_ACCESS_KEY: ${{ secrets.MEDIA_OPERATOR_ACCESS_KEY }}
+    steps:
+      - name: Synchronize only the existing Media portal operator credential
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          temp=$(mktemp -d)
+          trap 'rm -rf "$temp"' EXIT
+          test -n "$CLOUDFLARE_ACCOUNT_ID"
+          test -n "$CLOUDFLARE_API_TOKEN"
+          test "${#MEDIA_OPERATOR_ACCESS_KEY}" -ge 24
+          endpoint="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/mkety-media/secrets"
+          check_login() {
+            local status location
+            status=$(curl -fsS --dump-header "$temp/headers" --cookie-jar "$temp/cookies" --output /dev/null --write-out '%{http_code}' -X POST "https://media.mkety.com/api/operator/login" --data-urlencode "accessKey=$MEDIA_OPERATOR_ACCESS_KEY")
+            location=$(awk 'tolower($1)=="location:" {gsub(/\r/,"",$2); print $2}' "$temp/headers")
+            test "$status" = 303 && { test "$location" = "https://media.mkety.com/operator" || test "$location" = "/operator"; } && grep -q mkety_media_operator "$temp/cookies" && test "$(curl -fsS --output /dev/null --write-out '%{http_code}' --cookie "$temp/cookies" https://media.mkety.com/operator)" = 200
+          }
+          if check_login; then echo "Repository operator key already authenticates successfully."; exit 0; fi
+          curl -fsS "$endpoint" -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" | jq -e '.success and any(.result[]; .name=="MEDIA_OPERATOR_ACCESS_KEY")' >/dev/null
+          jq -nc --arg text "$MEDIA_OPERATOR_ACCESS_KEY" '{name:"MEDIA_OPERATOR_ACCESS_KEY",text:$text,type:"secret_text"}' >"$temp/key.json"
+          curl -fsS -X PUT "$endpoint" -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -H "Content-Type: application/json" --data-binary @"$temp/key.json" | jq -e '.success' >/dev/null
+          rm -f "$temp/key.json"
+          for attempt in 1 2 3 4 5; do
+            if check_login; then echo "Rotated repository operator key verified with authenticated portal access."; exit 0; fi
+            sleep 5
+          done
+          echo "Operator authentication verification failed."
+          exit 1
