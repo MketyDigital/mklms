@@ -30,9 +30,11 @@ export async function settleInvoice(input:{
   const legacyProvider=input.provider==="flutterwave"||input.provider==="kora"?"invoice":input.provider;
   const now=new Date();
   const nowIso=now.toISOString();
+  const claimId=crypto.randomUUID();
   const statements:any[]=[
-    db.prepare("UPDATE media_invoices SET status='paid',payment_method=?,checkout_provider=?,provider_payment_id=?,paid_at=?,approved_by=?,updated_at=? WHERE id=? AND status='pending' AND NOT EXISTS (SELECT 1 FROM media_invoices other WHERE other.id<>media_invoices.id AND other.status='paid' AND other.checkout_provider=? AND other.provider_payment_id=?)")
-      .bind(legacyProvider,input.provider,input.paymentId,nowIso,input.approvedBy||null,nowIso,input.invoiceId,input.provider,input.paymentId),
+    db.prepare("INSERT INTO media_audit_log (id,tenant_id,actor_type,actor_id,action,target_type,target_id,metadata_json) SELECT ?,tenant_id,'payment',?,'invoice.settled','invoice',?,? FROM media_invoices WHERE id=? AND status='pending' AND NOT EXISTS (SELECT 1 FROM media_invoices other WHERE other.id<>media_invoices.id AND other.status='paid' AND COALESCE(other.checkout_provider,other.payment_method)=? AND other.provider_payment_id=?)").bind(claimId,input.approvedBy||input.provider,input.invoiceId,JSON.stringify({provider:input.provider,paymentId:input.paymentId,purchaseType}),input.invoiceId,input.provider,input.paymentId),
+    db.prepare("UPDATE media_invoices SET status='paid',payment_method=?,checkout_provider=?,provider_payment_id=?,paid_at=?,approved_by=?,updated_at=? WHERE id=? AND status='pending' AND NOT EXISTS (SELECT 1 FROM media_invoices other WHERE other.id<>media_invoices.id AND other.status='paid' AND COALESCE(other.checkout_provider,other.payment_method)=? AND other.provider_payment_id=?) AND EXISTS (SELECT 1 FROM media_audit_log WHERE id=?)")
+      .bind(legacyProvider,input.provider,input.paymentId,nowIso,input.approvedBy||null,nowIso,input.invoiceId,input.provider,input.paymentId,claimId),
   ];
 
   let periodEnd:string|null=invoice.current_period_end?String(invoice.current_period_end):null;
@@ -41,9 +43,9 @@ export async function settleInvoice(input:{
     const targetPlan=String(invoice.target_plan_code||"");
     if(!targetPlan) throw new Error("Upgrade target is missing");
     statements.push(
-      db.prepare("UPDATE media_tenants SET plan_code=? WHERE id=? AND EXISTS (SELECT 1 FROM media_invoices WHERE id=? AND status='paid' AND provider_payment_id=? AND paid_at=?)").bind(targetPlan,String(invoice.tenant_id),input.invoiceId,input.paymentId,nowIso),
-      db.prepare("UPDATE media_tenant_commercial_terms SET base_plan_code=?,display_name=NULL,monthly_usd=NULL,storage_bytes=NULL,delivery_bytes=NULL,delivery_requests=NULL,logical_buckets=NULL,team_seats=NULL,max_object_bytes=NULL,enterprise_features=0,infrastructure_mode='automatic',preferred_pool_key='r2-global',updated_at=datetime('now') WHERE tenant_id=? AND EXISTS (SELECT 1 FROM media_invoices WHERE id=? AND status='paid' AND provider_payment_id=? AND paid_at=?)").bind(targetPlan,String(invoice.tenant_id),input.invoiceId,input.paymentId,nowIso),
-      db.prepare("UPDATE media_subscriptions SET status='active',payment_provider=?,checkout_provider=?,updated_at=? WHERE tenant_id=? AND EXISTS (SELECT 1 FROM media_invoices WHERE id=? AND status='paid' AND provider_payment_id=? AND paid_at=?)").bind(legacyProvider,input.provider,nowIso,String(invoice.tenant_id),input.invoiceId,input.paymentId,nowIso),
+      db.prepare("UPDATE media_tenants SET plan_code=? WHERE id=? AND EXISTS (SELECT 1 FROM media_invoices WHERE id=? AND status='paid' AND provider_payment_id=? AND EXISTS (SELECT 1 FROM media_audit_log WHERE id=? AND action='invoice.settled'))").bind(targetPlan,String(invoice.tenant_id),input.invoiceId,input.paymentId,claimId),
+      db.prepare("UPDATE media_tenant_commercial_terms SET base_plan_code=?,display_name=NULL,monthly_usd=NULL,storage_bytes=NULL,delivery_bytes=NULL,delivery_requests=NULL,logical_buckets=NULL,team_seats=NULL,max_object_bytes=NULL,enterprise_features=0,infrastructure_mode='automatic',preferred_pool_key='r2-global',updated_at=datetime('now') WHERE tenant_id=? AND EXISTS (SELECT 1 FROM media_invoices WHERE id=? AND status='paid' AND provider_payment_id=? AND EXISTS (SELECT 1 FROM media_audit_log WHERE id=? AND action='invoice.settled'))").bind(targetPlan,String(invoice.tenant_id),input.invoiceId,input.paymentId,claimId),
+      db.prepare("UPDATE media_subscriptions SET status='active',payment_provider=?,checkout_provider=?,updated_at=? WHERE tenant_id=? AND EXISTS (SELECT 1 FROM media_invoices WHERE id=? AND status='paid' AND provider_payment_id=? AND EXISTS (SELECT 1 FROM media_audit_log WHERE id=? AND action='invoice.settled'))").bind(legacyProvider,input.provider,nowIso,String(invoice.tenant_id),input.invoiceId,input.paymentId,claimId),
     );
   } else if(purchaseType==="addon"){
     const addonCode=String(invoice.addon_code||"");
@@ -53,8 +55,8 @@ export async function settleInvoice(input:{
     if(!addon) throw new Error("Add-on product is unavailable");
     if(!periodEnd || new Date(periodEnd).getTime()<=Date.now()) throw new Error("Active paid period required for add-on");
     statements.push(
-      db.prepare("INSERT INTO media_tenant_addons (id,tenant_id,product_code,storage_bytes,delivery_bytes,delivery_requests,starts_at,ends_at,invoice_id) SELECT ?,?,?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM media_invoices WHERE id=? AND status='paid' AND provider_payment_id=? AND paid_at=?) AND NOT EXISTS (SELECT 1 FROM media_tenant_addons WHERE invoice_id=?)")
-        .bind(crypto.randomUUID(),String(invoice.tenant_id),addonCode,Number(addon.storage_bytes||0),Number(addon.delivery_bytes||0),Number(addon.delivery_requests||0),nowIso,periodEnd,input.invoiceId,input.invoiceId,input.paymentId,nowIso,input.invoiceId)
+      db.prepare("INSERT INTO media_tenant_addons (id,tenant_id,product_code,storage_bytes,delivery_bytes,delivery_requests,starts_at,ends_at,invoice_id) SELECT ?,?,?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM media_invoices WHERE id=? AND status='paid' AND provider_payment_id=? AND EXISTS (SELECT 1 FROM media_audit_log WHERE id=? AND action='invoice.settled')) AND NOT EXISTS (SELECT 1 FROM media_tenant_addons WHERE invoice_id=?)")
+        .bind(crypto.randomUUID(),String(invoice.tenant_id),addonCode,Number(addon.storage_bytes||0),Number(addon.delivery_bytes||0),Number(addon.delivery_requests||0),nowIso,periodEnd,input.invoiceId,input.invoiceId,input.paymentId,claimId,input.invoiceId)
     );
   } else {
     const months=Number(invoice.billing_term_months||1);
@@ -62,18 +64,16 @@ export async function settleInvoice(input:{
     const base=existingEnd && existingEnd.getTime()>Date.now()?existingEnd:now;
     periodEnd=addMonths(base,months).toISOString();
     statements.push(
-      db.prepare("UPDATE media_tenants SET status='active' WHERE id=? AND status<>'closed' AND (status<>'suspended' OR EXISTS (SELECT 1 FROM media_subscriptions WHERE tenant_id=media_tenants.id AND status='past_due')) AND EXISTS (SELECT 1 FROM media_invoices WHERE id=? AND status='paid' AND provider_payment_id=? AND paid_at=?)").bind(String(invoice.tenant_id),input.invoiceId,input.paymentId,nowIso),
-      db.prepare("UPDATE media_subscriptions SET status='active',payment_provider=?,checkout_provider=?,current_period_end=?,updated_at=? WHERE tenant_id=? AND EXISTS (SELECT 1 FROM media_invoices WHERE id=? AND status='paid' AND provider_payment_id=? AND paid_at=?)")
-        .bind(legacyProvider,input.provider,periodEnd,nowIso,String(invoice.tenant_id),input.invoiceId,input.paymentId,nowIso),
+      db.prepare("UPDATE media_tenants SET status='active' WHERE id=? AND status<>'closed' AND (status<>'suspended' OR EXISTS (SELECT 1 FROM media_subscriptions WHERE tenant_id=media_tenants.id AND status='past_due')) AND EXISTS (SELECT 1 FROM media_invoices WHERE id=? AND status='paid' AND provider_payment_id=? AND EXISTS (SELECT 1 FROM media_audit_log WHERE id=? AND action='invoice.settled'))").bind(String(invoice.tenant_id),input.invoiceId,input.paymentId,claimId),
+      db.prepare("UPDATE media_subscriptions SET status='active',payment_provider=?,checkout_provider=?,current_period_end=?,updated_at=? WHERE tenant_id=? AND EXISTS (SELECT 1 FROM media_invoices WHERE id=? AND status='paid' AND provider_payment_id=? AND EXISTS (SELECT 1 FROM media_audit_log WHERE id=? AND action='invoice.settled'))")
+        .bind(legacyProvider,input.provider,periodEnd,nowIso,String(invoice.tenant_id),input.invoiceId,input.paymentId,claimId),
     );
   }
 
-  statements.push(
-    db.prepare("INSERT INTO media_audit_log (id,tenant_id,actor_type,actor_id,action,target_type,target_id,metadata_json) SELECT ?,?,'payment',?,'invoice.settled','invoice',?,? WHERE EXISTS (SELECT 1 FROM media_invoices WHERE id=? AND status='paid' AND provider_payment_id=? AND paid_at=?) AND NOT EXISTS (SELECT 1 FROM media_audit_log WHERE action='invoice.settled' AND target_id=?)")
-      .bind(crypto.randomUUID(),String(invoice.tenant_id),input.approvedBy||input.provider,input.invoiceId,JSON.stringify({provider:input.provider,paymentId:input.paymentId,purchaseType}),input.invoiceId,input.paymentId,nowIso,input.invoiceId)
-  );
 
-  await db.batch(statements);
+
+  const outcome=await db.batch(statements);
+  if(!outcome[1].meta.changes && outcome[0].meta.changes) throw new Error("Settlement claim conflict");
 
   const settled=await db.prepare("SELECT status,provider_payment_id FROM media_invoices WHERE id=? LIMIT 1").bind(input.invoiceId).first<any>();
   if(String(settled?.status||"")!=="paid"){
@@ -83,6 +83,7 @@ export async function settleInvoice(input:{
     return {ok:true,alreadyPaid:true,matchedPayment:false};
   }
 
+  if(!outcome[1].meta.changes) return {ok:true,alreadyPaid:true,matchedPayment:true};
   await db.prepare("DELETE FROM media_route_sync_state WHERE tenant_id=?").bind(String(invoice.tenant_id)).run();
   const env=getMediaEnv();
   if(env.BUCKET_DIRECTORY){
