@@ -22,7 +22,7 @@ async function analyticsRows(env:Env):Promise<UsageRow[]>{
     "SUM(double1 * _sample_interval) AS requests,",
     "SUM(double2 * _sample_interval) AS bytes",
     "FROM mkety_media_usage",
-    "WHERE timestamp >= greatest(toStartOfMonth(now()), toStartOfDay(now() - INTERVAL 2 DAY))",
+    new Date().getUTCHours()===0 && new Date().getUTCMinutes()<15 ? "WHERE timestamp >= toStartOfMonth(now())" : "WHERE timestamp >= greatest(toStartOfMonth(now()), toStartOfDay(now() - INTERVAL 2 DAY))",
     "GROUP BY tenantId, day",
     "ORDER BY day ASC"
   ].join(" ");
@@ -43,10 +43,10 @@ async function analyticsRows(env:Env):Promise<UsageRow[]>{
 
 async function syncUsage(env:Env){
   const rows=await analyticsRows(env);
-  for(const row of rows){
-    await env.MEDIA_DB.prepare(
+  for(let i=0;i<rows.length;i+=50){
+    await env.MEDIA_DB.batch(rows.slice(i,i+50).map(row=>env.MEDIA_DB.prepare(
       "INSERT INTO media_usage_daily (tenant_id,usage_date,delivery_requests,delivered_bytes) VALUES (?,?,?,?) ON CONFLICT(tenant_id,usage_date) DO UPDATE SET delivery_requests=excluded.delivery_requests,delivered_bytes=excluded.delivered_bytes WHERE media_usage_daily.delivery_requests<>excluded.delivery_requests OR media_usage_daily.delivered_bytes<>excluded.delivered_bytes"
-    ).bind(row.tenantId,row.day,row.requests,row.bytes).run();
+    ).bind(row.tenantId,row.day,row.requests,row.bytes)));
   }
 }
 
@@ -129,7 +129,8 @@ async function enforce(env:Env){
 
     if(subscriptionStatus==="active" && periodEnd>0 && periodEnd<=now){
       subscriptionStatus="past_due";
-      await env.MEDIA_DB.prepare("UPDATE media_subscriptions SET status='past_due',updated_at=datetime('now') WHERE tenant_id=? AND status='active' AND datetime(current_period_end)<=datetime('now')").bind(String(tenant.id)).run();
+      const expired=await env.MEDIA_DB.prepare("UPDATE media_subscriptions SET status='past_due',updated_at=datetime('now') WHERE tenant_id=? AND status='active' AND datetime(current_period_end)<=datetime('now')").bind(String(tenant.id)).run();
+      if(!expired.meta.changes) continue;
     }
 
     const graceDays=Math.max(0,Number(enforcement.graceDays||0));
@@ -152,7 +153,7 @@ async function enforce(env:Env){
     await syncTenantRouteBlock(env,String(tenant.id),deliveryBlocked);
 
     if(paymentBlocked && Boolean(enforcement.suspendDeliveryAfterGrace) && accountStatus!=="suspended"){
-      await env.MEDIA_DB.prepare("UPDATE media_tenants SET status='suspended' WHERE id=?").bind(String(tenant.id)).run();
+      await env.MEDIA_DB.prepare("UPDATE media_tenants SET status='suspended' WHERE id=? AND status='active' AND EXISTS (SELECT 1 FROM media_subscriptions s WHERE s.tenant_id=media_tenants.id AND s.status='past_due' AND datetime(s.current_period_end)<=datetime('now'))").bind(String(tenant.id)).run();
       accountStatus="suspended";
     }
   }
