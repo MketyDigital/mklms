@@ -50,7 +50,63 @@ for i in "${!workers[@]}"; do
   printf 'Rollback point recorded for %s\n' "${workers[$i]}"
 done
 
+# Read only selected non-secret quota settings from the active Worker versions.
+# Refuse a live-month change: otherwise a partial ledger could be mistaken for
+# a full month, or maintenance could disable the legacy cap before delivery does.
+quota_bindings() {
+  curl -fsS "$base/workers/scripts/$1/versions/$2" "${auth[@]}" |
+    jq -ec 'select(.success) | (.result.resources.bindings // []) | map(select(.type=="plain_text" and (.name|startswith("MEDIA_DELIVERY_QUOTA_")))) | map({key:.name,value:.text}) | from_entries'
+}
+for i in "${!workers[@]}"; do
+  quota_bindings "${workers[$i]}" "${old[$i]}" > "$tmp/old-quota-$i.json"
+done
+# First release only: select existing active hard-cap tenants, then observe up to
+# seven full UTC days with no delivery blocking. Do not renew this pilot silently.
+audit_query() {
+  curl -fsS "$base/d1/database/$d1/query" "${auth[@]}" -H "Content-Type: application/json" --data "$(jq -nc --arg sql "$1" '{sql:$sql}')" |
+    jq -ec 'select(.success)|.result[0].results'
+}
+shadow_table=$(audit_query "SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name='media_delivery_quota_shadow'" | jq -er '.[0].n')
+if [[ "$shadow_table" == 0 ]]; then
+  selected=$(audit_query "SELECT t.id FROM media_tenants t JOIN media_plans p ON p.code=t.plan_code LEFT JOIN media_tenant_commercial_terms c ON c.tenant_id=t.id WHERE t.status='active' AND COALESCE(c.overage_mode,p.overage_mode)='hard-cap' ORDER BY t.id LIMIT 51")
+  if [[ "$(jq length <<< "$selected")" -le 50 ]]; then
+    export MEDIA_DELIVERY_QUOTA_SHADOW_TENANTS=$(jq -r 'map(.id)|join(",")' <<< "$selected")
+    if [[ -n "$MEDIA_DELIVERY_QUOTA_SHADOW_TENANTS" ]]; then
+      export MEDIA_DELIVERY_QUOTA_SHADOW_FROM=$(date -u -d 'tomorrow' +%F)
+      export MEDIA_DELIVERY_QUOTA_SHADOW_UNTIL=$(date -u -d "$MEDIA_DELIVERY_QUOTA_SHADOW_FROM +7 days" +%F)
+      echo "Bounded non-blocking shadow window prepared for existing eligible accounts."
+    fi
+  else
+    echo "Shadow pilot skipped: too many accounts for the bounded initial sample."
+  fi
+else
+  # Preserve an in-progress observation window across ordinary redeploys.
+  export MEDIA_DELIVERY_QUOTA_SHADOW_FROM=$(jq -r '.MEDIA_DELIVERY_QUOTA_SHADOW_FROM//""' "$tmp/old-quota-0.json")
+  export MEDIA_DELIVERY_QUOTA_SHADOW_UNTIL=$(jq -r '.MEDIA_DELIVERY_QUOTA_SHADOW_UNTIL//""' "$tmp/old-quota-0.json")
+  export MEDIA_DELIVERY_QUOTA_SHADOW_TENANTS=$(jq -r '.MEDIA_DELIVERY_QUOTA_SHADOW_TENANTS//""' "$tmp/old-quota-0.json")
+fi
+
 node scripts/prepare-production-config.mjs "$d1" "$kv" mkety-media-storage
+# Compare active configuration to requested exact configuration before any
+# migration or upload. A new activation must be at least 24h in the future.
+node --input-type=module - "$tmp" <<'JS'
+import {readFileSync} from "node:fs";
+const folder=process.argv[2];
+const desired=JSON.parse(readFileSync("wrangler.delivery.production.jsonc","utf8")).vars;
+const keys=["MEDIA_DELIVERY_QUOTA_START_MONTH","MEDIA_DELIVERY_QUOTA_TENANTS","MEDIA_DELIVERY_QUOTA_BATCH"];
+const normalized=(x)=>[x[keys[0]]||"",x[keys[1]]||"",x[keys[2]]||"false"];
+const next=normalized(desired);
+const old=[0,1,2].map(i=>normalized(JSON.parse(readFileSync(folder+"/old-quota-"+i+".json","utf8"))));
+const changed=old.some(x=>JSON.stringify(x)!==JSON.stringify(next));
+const month=new Date().toISOString().slice(0,7)+"-01";
+if(changed&&old.some(x=>x[0]&&x[0]<=month))throw Error("Active exact accounting configuration cannot change during its current cycle");
+if(changed&&next[0]&&Date.parse(next[0])-Date.now()<86400000)throw Error("New exact activation must be at least 24 hours before a fresh UTC month");
+JS
+if [[ -n "${MEDIA_DELIVERY_QUOTA_TENANTS:-}" ]]; then
+  # Explicit tenant selection must match active hard-cap accounts only.
+  valid=$(audit_query "SELECT t.id FROM media_tenants t JOIN media_plans p ON p.code=t.plan_code LEFT JOIN media_tenant_commercial_terms c ON c.tenant_id=t.id WHERE t.status='active' AND COALESCE(c.overage_mode,p.overage_mode)='hard-cap'")
+  jq -e --arg ids "$MEDIA_DELIVERY_QUOTA_TENANTS" 'map(.id) as $allowed | ($ids|split(",")|map(gsub("^ +| +$";""))|unique) | all(. as $id | $allowed|index($id)!=null)' <<< "$valid" >/dev/null
+fi
 cp wrangler.production.jsonc wrangler.jsonc
 node --test tests/quota-regression.test.mjs
 npx tsc --noEmit
@@ -94,8 +150,7 @@ for i in "${!workers[@]}"; do
   if [[ "${workers[$i]}" == "mkety-media-maintenance" ]]; then
     # The staged version alone receives configured notice credentials. Other
     # existing bindings/secrets remain inherited; never print the secret file.
-    jq -n --arg tg "${MEDIA_TELEGRAM_BOT_TOKEN:-}" --arg mail "${MEDIA_MKETY_MAIL_API_KEY:-}" \
-      '(if $tg=="" then {} else {MEDIA_TELEGRAM_BOT_TOKEN:$tg} end) + (if $mail=="" then {} else {MEDIA_MKETY_MAIL_API_KEY:$mail} end)' > "$tmp/notice-secrets.json"
+    jq -n '(env.MEDIA_TELEGRAM_BOT_TOKEN//"") as $tg | (env.MEDIA_MKETY_MAIL_API_KEY//"") as $mail | (if $tg=="" then {} else {MEDIA_TELEGRAM_BOT_TOKEN:$tg} end) + (if $mail=="" then {} else {MEDIA_MKETY_MAIL_API_KEY:$mail} end)' > "$tmp/notice-secrets.json"
     if [[ "$(jq length "$tmp/notice-secrets.json")" != 0 ]]; then
       extra+=(--secrets-file "$tmp/notice-secrets.json")
     fi
@@ -103,6 +158,14 @@ for i in "${!workers[@]}"; do
   WRANGLER_OUTPUT_FILE_PATH="$output" npx wrangler versions upload --config "${configs[$i]}" --keep-vars "${extra[@]}" --message "Media release $GITHUB_SHA"
   new[$i]=$(jq -ers '[.[]|select(.type=="version-upload")]|last|.version_id|select(type=="string" and length>0)' "$output")
   test "${new[$i]}" != "${old[$i]}"
+  quota_bindings "${workers[$i]}" "${new[$i]}" > "$tmp/new-quota-$i.json"
+  # Before promotion confirm that each staged version carries the exact same
+  # month/tenant/batch configuration as the generated config.
+  jq -e --slurpfile config "${configs[$i]}" '
+    . as $live | $config[0].vars as $expected |
+    ["MEDIA_DELIVERY_QUOTA_START_MONTH","MEDIA_DELIVERY_QUOTA_TENANTS","MEDIA_DELIVERY_QUOTA_BATCH"] |
+    all(. as $key | ($live[$key]//"")==($expected[$key]//""))
+  ' "$tmp/new-quota-$i.json" >/dev/null
 done
 
 # Fail if any other deployment happened while this release was building.

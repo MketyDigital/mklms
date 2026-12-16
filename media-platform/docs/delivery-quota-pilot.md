@@ -65,3 +65,20 @@ used for billing, entitlement, or a hard cap. Daily writes are capped at
 after a rejected capped write. Compare only complete observed days to weighted
 Analytics Engine totals, and flag capped/unknown-length days. The exact monthly
 ledger stays empty until its independently configured fresh-month activation.
+
+## Guarded production configuration
+
+On the first additive installation of the shadow table, the release script
+selects existing active hard-cap tenants (maximum 50) without printing IDs,
+then stages one seven-day observation window beginning at the next UTC day.
+It preserves an in-progress window across redeploys and never renews it
+automatically. No new customer-visible restriction is enabled by shadow mode.
+
+After reviewing the observation data and verifying range/cache/provider behavior,
+set MEDIA_DELIVERY_QUOTA_START_MONTH (first of a future UTC month) and
+MEDIA_DELIVERY_QUOTA_TENANTS (explicit comma-separated hard-cap tenant IDs) as
+repository variables. The release refuses wildcard/batch mode, requires at least
+24 hours before first activation, and verifies identical staged settings across
+all three existing Workers. An active exact selection cannot be changed by this
+routine release; expanding or emergency reverting an active cohort needs a
+reviewed fresh-cycle migration so a partial ledger is not presented as complete.
