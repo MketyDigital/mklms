@@ -83,6 +83,7 @@ export async function settleInvoice(input:{
     return {ok:true,alreadyPaid:true,matchedPayment:false};
   }
 
+  await db.prepare("DELETE FROM media_route_sync_state WHERE tenant_id=?").bind(String(invoice.tenant_id)).run();
   const env=getMediaEnv();
   if(env.BUCKET_DIRECTORY){
     const state=await getTenantState(String(invoice.tenant_id));
