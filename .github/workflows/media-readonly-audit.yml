@@ -14,6 +14,8 @@ jobs:
     env:
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      MEDIA_TELEGRAM_BOT_TOKEN: ${{ secrets.MEDIA_TELEGRAM_BOT_TOKEN || secrets.TELEGRAM_BOT_TOKEN }}
+      MEDIA_MKETY_MAIL_API_KEY: ${{ secrets.MEDIA_MKETY_MAIL_API_KEY }}
     steps:
       - name: Read aggregate Media integrity checks only
         shell: bash
@@ -37,6 +39,18 @@ jobs:
           query "SELECT COUNT(*) AS tenants_over_bucket_limit FROM media_tenants t JOIN media_plans p ON p.code=t.plan_code LEFT JOIN media_tenant_commercial_terms c ON c.tenant_id=t.id WHERE (SELECT COUNT(*) FROM media_buckets b WHERE b.tenant_id=t.id)>COALESCE(c.logical_buckets,p.logical_buckets)"
           query "SELECT COUNT(*) AS tenants_over_seat_limit FROM media_tenants t JOIN media_plans p ON p.code=t.plan_code LEFT JOIN media_tenant_commercial_terms c ON c.tenant_id=t.id WHERE (SELECT COUNT(*) FROM media_memberships m WHERE m.tenant_id=t.id)>COALESCE(c.team_seats,p.team_seats)"
           query "SELECT COUNT(*) AS tenants_over_storage_limit FROM media_tenants t JOIN media_plans p ON p.code=t.plan_code LEFT JOIN media_tenant_commercial_terms c ON c.tenant_id=t.id WHERE (SELECT COALESCE(SUM(o.size_bytes),0) FROM media_objects o JOIN media_buckets b ON b.id=o.bucket_id WHERE b.tenant_id=t.id AND o.status='ready')>COALESCE(c.storage_bytes,p.storage_bytes)+(SELECT COALESCE(SUM(a.storage_bytes),0) FROM media_tenant_addons a WHERE a.tenant_id=t.id AND datetime(a.starts_at)<=datetime('now') AND datetime(a.ends_at)>datetime('now'))"
+          # Read-only current usage and notice readiness; no customer identifiers.
+          query "SELECT COALESCE(SUM(delivery_requests),0) AS month_requests, COALESCE(SUM(delivered_bytes),0) AS month_delivery_bytes FROM media_usage_daily WHERE usage_date>=date('now','start of month')"
+          query "SELECT COUNT(*) AS eligible_billing_recipients, COALESCE(SUM(CASE WHEN u.email IS NOT NULL AND trim(u.email)<>'' THEN 1 ELSE 0 END),0) AS registered_email_recipients, COALESCE(SUM(CASE WHEN r.linked_at IS NOT NULL AND r.telegram_chat_id IS NOT NULL THEN 1 ELSE 0 END),0) AS linked_telegram_recipients FROM media_memberships m JOIN media_users u ON u.id=m.user_id JOIN media_tenants t ON t.id=m.tenant_id JOIN media_subscriptions s ON s.tenant_id=t.id LEFT JOIN media_account_recovery_links r ON r.user_id=u.id WHERE m.role IN ('owner','billing') AND u.status='active' AND t.status='active' AND s.status IN ('active','past_due')"
+          if [[ -n "${MEDIA_MKETY_MAIL_API_KEY:-}" ]]; then echo "Dedicated Media Mail key: configured"; else echo "Dedicated Media Mail key: not configured"; fi
+          if [[ -n "${MEDIA_TELEGRAM_BOT_TOKEN:-}" ]]; then
+            if curl -fsS --max-time 15 "https://api.telegram.org/bot$MEDIA_TELEGRAM_BOT_TOKEN/getMe" 2>/dev/null | jq -e '.ok==true and .result.is_bot==true' >/dev/null; then echo "Media Telegram bot: verified"; else echo "Media Telegram bot: verification failed"; fi
+          else echo "Media Telegram bot: not configured"; fi
+          # Check the exact new analytics query without printing per-tenant rows.
+          # This is the existing Media dataset; no new data points are written.
+          if metrics=$(curl -fsS --max-time 20 "$base/analytics_engine/sql" -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" --data "SELECT index1 AS tenantId, toDate(timestamp) AS day, SUM(double1 * _sample_interval) AS requests, SUM(double2 * _sample_interval) AS bytes, MAX(_sample_interval) AS max_sample_interval FROM mkety_media_usage WHERE timestamp >= toStartOfMonth(now()) GROUP BY tenantId, day ORDER BY day ASC" 2>/dev/null); then
+            printf '%s' "$metrics" | jq -e 'if (.data|type)=="array" then {analytics_query_ok:true,groups:(.data|length),requests:([.data[]|.requests|tonumber]|add//0),bytes:([.data[]|.bytes|tonumber]|add//0),max_sample_interval:([.data[]|.max_sample_interval|tonumber]|max//0)} else error("Unexpected Media analytics response") end'
+          else echo "Indexed Media analytics query: unavailable"; exit 1; fi
           # Read native R2 metadata directly, never fetch customer file contents.
           # Keep identifiers in runner memory and print only aggregate results.
           umask 077
