@@ -52,10 +52,11 @@ export async function POST(request:Request){
         poolKey,
         prefix,
         cacheControl,
-        deliveryBlocked:false,
+        deliveryBlocked:state.deliveryUsedBytes>=state.deliveryLimitBytes || state.requestsUsed>=state.requestLimit,
       }));
     }
 
+    await db.prepare("DELETE FROM media_route_sync_state WHERE tenant_id=?").bind(user.tenantId).run();
     await db.prepare("INSERT INTO media_audit_log (id,tenant_id,actor_type,actor_id,action,target_type,target_id) VALUES (?,?,'customer',?,'bucket.created','bucket',?)")
       .bind(crypto.randomUUID(),user.tenantId,user.userId,id).run();
 
