@@ -163,14 +163,17 @@ async function enforce(env:Env){
   }
 
   const expired=await env.MEDIA_DB.prepare(
-    "SELECT id,reservation_key,provider_upload_id,storage_key FROM media_quota_reservations WHERE committed_at IS NULL AND datetime(expires_at)<datetime('now') LIMIT 200"
+    "SELECT id,reservation_key,provider_upload_id,storage_key FROM media_quota_reservations WHERE committed_at IS NULL AND datetime(expires_at)<datetime('now','-1 hour') LIMIT 200"
   ).all<any>();
   for(const row of expired.results||[]){
     if(row.provider_upload_id&&row.storage_key&&env.MEDIA_R2_BUCKET){
       try{
+        // Preserve completed objects if DB finalization was interrupted.
+        if(await env.MEDIA_R2_BUCKET.head(String(row.storage_key))) continue;
         await env.MEDIA_R2_BUCKET.resumeMultipartUpload(String(row.storage_key),String(row.provider_upload_id)).abort();
-      }catch{}
+      }catch(error){ console.error("Expired upload reconciliation failed",error); continue; }
     }
+    if(!row.provider_upload_id) continue; // Preserve presigned-provider reservations for explicit reconciliation.
     await env.MEDIA_DB.batch([
       env.MEDIA_DB.prepare("DELETE FROM media_objects WHERE id=? AND status='pending'").bind(String(row.reservation_key)),
       env.MEDIA_DB.prepare("DELETE FROM media_quota_reservations WHERE id=? AND committed_at IS NULL").bind(String(row.id)),
