@@ -28,3 +28,13 @@ Before enabling: confirm the dedicated Mail key and sender against a controlled
 recipient, verify a linked private Telegram recipient, and inspect aggregate
 claim states. The maintenance Worker alone needs the bot token and Mail key.
 No changes to other product deployments or existing Mail infrastructure.
+
+## Release configuration
+
+The guarded release script includes the existing Media bot token (using the
+same configured secret precedence as the portal) and optional dedicated Mail
+key in the staged maintenance Worker version via Wrangler's secrets file.
+No token is printed or added to source. Set the repository variable
+MEDIA_CUSTOMER_NOTICES to true only after controlled acceptance; a new Media
+release reads it into the maintenance configuration. Absence or any other
+value is disabled. No new Worker or scheduled trigger is created.

@@ -90,7 +90,17 @@ npx wrangler d1 execute mkety-media --remote --file=migrations/20261216-safe-enf
 # Upload all versions before promoting any of them. Existing routes, crons and secrets stay in place.
 for i in "${!workers[@]}"; do
   output="$tmp/version-$i.jsonl"
-  WRANGLER_OUTPUT_FILE_PATH="$output" npx wrangler versions upload --config "${configs[$i]}" --keep-vars --message "Media release $GITHUB_SHA"
+  extra=()
+  if [[ "${workers[$i]}" == "mkety-media-maintenance" ]]; then
+    # The staged version alone receives configured notice credentials. Other
+    # existing bindings/secrets remain inherited; never print the secret file.
+    jq -n --arg tg "${MEDIA_TELEGRAM_BOT_TOKEN:-}" --arg mail "${MEDIA_MKETY_MAIL_API_KEY:-}" \
+      '(if $tg=="" then {} else {MEDIA_TELEGRAM_BOT_TOKEN:$tg} end) + (if $mail=="" then {} else {MEDIA_MKETY_MAIL_API_KEY:$mail} end)' > "$tmp/notice-secrets.json"
+    if [[ "$(jq length "$tmp/notice-secrets.json")" != 0 ]]; then
+      extra+=(--secrets-file "$tmp/notice-secrets.json")
+    fi
+  fi
+  WRANGLER_OUTPUT_FILE_PATH="$output" npx wrangler versions upload --config "${configs[$i]}" --keep-vars "${extra[@]}" --message "Media release $GITHUB_SHA"
   new[$i]=$(jq -ers '[.[]|select(.type=="version-upload")]|last|.version_id|select(type=="string" and length>0)' "$output")
   test "${new[$i]}" != "${old[$i]}"
 done
