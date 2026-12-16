@@ -1,10 +1,25 @@
 # Mkety Media — canonical engineering and production handoff
-**Snapshot:** 2026-12-16 UTC, after PR #162 merged and the guarded production release was initiated.  
+**Snapshot:** 2026-12-16 UTC, after PR #162 merged and the guarded production release failed its pre-release asset smoke check.  
 **Repository:** MketyDigital/mklms  
 **Production branch:** media-platform (NOT main).  
 **Purpose:** Resume in a new ChatGPT/Codex session from verified repository and runtime state, not from assumptions in an older chat. This file contains no secret values, customer identities, object URLs, or private IDs. Configuration variable and secret names are deliberately documented.
 
-> START HERE: Check the actual GitHub branch, the production release run below, and the latest Cloudflare state before changing anything. A successful merge or green build is NOT proof of a successful deployment. The most recent release was still in progress when this handoff was prepared. Do not redeploy blindly.
+> START HERE: Check the actual GitHub branch, the production release run below, and the latest Cloudflare state before changing anything. A successful merge or green build is NOT proof of a successful deployment. The most recent release **FAILED before the additive migration or Worker promotion**. Read the incident update immediately below. Do not redeploy blindly.
+
+## 0. CRITICAL latest update — production release failed (2026-12-16 16:54 UTC)
+
+The run completed with **failure**, not success, while this handoff was being saved. This supersedes any earlier chat or snapshot saying it was still running.
+
+- Production run: https://github.com/MketyDigital/mklms/actions/runs/49851718285, job 153612488140; application SHA a3f0e4ab1228ed2e2cb37eb8e2614b6b8be36d84.
+- Recorded rollback points for all three existing Media Workers at 16:53:07–08 UTC. Initial bounded shadow window was prepared at 16:53:10 UTC (configuration preparation only).
+- Pre-release build/validation and public portal endpoints plus current operator-key authentication passed; log at 16:54:00.106 UTC: "Pre-release public endpoints and current operator key verified."
+- At 16:54:00.611 UTC the next pre-release check failed: **"Existing public asset HEAD failed (identifiers omitted)"**. At 16:54:00.619 UTC: "Release failed; checking activated Media versions for safe rollback." Exit code 1.
+- Script ordering establishes the failure happened in the BEFORE asset smoke, **before** the additive D1 migration, staged version uploads and any Worker promotion by this run. No promoted versions were recorded by this run, so the rollback trap had no promotions to undo. This is based on the exact script and logs, not a fresh direct query of the live versions. Independently confirm current versions and migration table existence before retrying. The last verified successful application deployment remains Dec 9 (3807a96f...); the merged repair is not confirmed live. Shadow mode, customer notices and exact accounting are not confirmed deployed or active.
+- This is an existing delivery-path smoke failure, not proof that R2 data is missing. Latest R2 metadata audit passed 144/144. The HTTP status/exception was intentionally hidden by the smoke script; the exact cause is not yet known. Do not invent one.
+
+**First task in the next session:** investigate the failing existing-public-asset HEAD baseline without modifying production customers. Inspect media-platform/scripts/release-asset-smoke.py and the sample SELECT in scripts/release-existing-production.sh, compare expected storage key, URL path encoding, current tenant slug/bucket route, KV deliveryBlocked flag, tenant/payment/usage/grace status, live Worker response behavior, and R2 metadata; distinguish HTTP 404/403/429/5xx, DNS/TLS/network failure, redirect, and HEAD versus GET behavior. Use at most a bounded set of existing verified public objects, report sanitized status/length/count only, no private URLs/keys or body downloads. Confirm whether the selected ready assets are genuinely supposed to be accessible according to current commercial policy. Do not change subscription/quotas, clear a legitimate restriction, suppress the smoke check, filter out unexplained broken assets, delete data, or skip validation merely to get a green deploy. Improve sanitized diagnostics and fix the demonstrated root cause on a fresh isolated branch with tests. If this is a legitimate intentionally blocked sample, explicitly prove policy and adapt the smoke to separately verify eligible public assets and expected blocked responses. If the live delivery path is broken, prioritize restoring affected customer availability safely. Re-audit and pass the baseline before a reviewed release retry. Do not run the old provisioning or launch workflows.
+
+No new deployment was started while saving this document. The handoff-only commit is outside Media's deploy path filter. The user asked to record a handoff, so no application fix or retry was performed in this documentation session.
 
 ## 1. Owner's requirements and non-negotiable safety boundaries
 
@@ -30,7 +45,7 @@ The owner asked to finish Media's accounting, quotas, billing enforcement and cu
 | PR scope | 70 commits, 38 changed files, all in media-platform/ or dedicated media-* workflows |
 | Complete PR CI | https://github.com/MketyDigital/mklms/actions/runs/49851307010 — success |
 | Merge-revision CI | https://github.com/MketyDigital/mklms/actions/runs/49851718623 — completed/success at handoff |
-| Guarded production deployment | https://github.com/MketyDigital/mklms/actions/runs/49851718285 — IN PROGRESS at handoff, job 153612488140; dependency install and bash validation passed; release step running, no final smoke result yet |
+| Guarded production deployment | https://github.com/MketyDigital/mklms/actions/runs/49851718285 — FAILED, job 153612488140; pre-release public asset HEAD check failed before migration/promotion (see Section 0) |
 | Last verified read-only preflight | https://github.com/MketyDigital/mklms/actions/runs/49851278111 — success |
 | Original operator-key synchronization | https://github.com/MketyDigital/mklms/actions/runs/49837868698 — success |
 
@@ -48,7 +63,7 @@ The original repair branch is historical evidence now; **do not reopen/merge PR 
 - ce58d6481e8e9d9d2e0c9eeebea39ed32cd5ad2e — bounded non-blocking shadow accounting; CI 49850643675 passed.
 - 818b150a655918407140a6d2205ca91699b5d120 — staged shadow rollout, consistent exact-mode config, future-month safeguards; CI 49850924441 passed.
 - 5044c8a7a9188a719a5b8941389958f6d8474e40 — staged binding-preservation check, separate email gate, verified bot default, policy tests and stronger read-only audit; final PR CI 49851307010 and audit 49851278111 passed.
-- a3f0e4ab1228ed2e2cb37eb8e2614b6b8be36d84 — merged application revision; production run 49851718285. Verify the run's final result before claiming deployed.
+- a3f0e4ab1228ed2e2cb37eb8e2614b6b8be36d84 — merged application revision; production run 49851718285 failed its pre-release HEAD baseline. See Section 0.
 
 ## 3. Current infrastructure / entry points
 
@@ -76,7 +91,7 @@ No new Durable Objects, KV namespaces, buckets, databases, queues, or scheduled 
 
 Read-only audit workflow: .github/workflows/media-readonly-audit.yml. **Its job guard/trigger is specific to repair/media-safe-enforcement-20261216**. For a new session, inspect/refactor the guard to the new isolated audit branch if needed, then use scoped read-only checks. Do not dispatch on an unsupported ref and assume it actually audited. Never move the old branch backwards or edit production just to run an audit.
 
-## 4. What was repaired (code complete / isolated CI verified; production confirmation pending)
+## 4. What was repaired (code complete / isolated CI verified; production release blocked by Section 0)
 
 ### 4.1 Account / commercial enforcement and routing
 - Separate administrative tenant suspension/closure from billing subscription state. Renewal activates a pending/active account only, not administratively suspended/closed accounts. Billing delinquency changes subscription state; grace-period delivery block is applied using the existing enforcement settings, not by permanently suspending the tenant.
@@ -175,8 +190,8 @@ Tests include schema reapply preserving terms, atomic bucket/storage/seat/part l
 
 ## 9. Next-session priority checklist (do these in order, not all at once)
 
-**P0 — determine actual release outcome**
-- [ ] Fetch media-platform branch head; read PR #162 merged state and run 49851718285 final conclusion/job logs. Fetch exact current live Worker versions and verify bindings; do not rely on the docs-only tip as deployed SHA.
+**P0 — investigate and recover from confirmed pre-release HEAD failure**
+- [ ] Fetch media-platform branch head; read PR #162 merged state and failed run 49851718285 job logs. Fetch exact current live Worker versions and verify bindings/migration state; do not rely on the docs-only tip as deployed SHA. Investigate the baseline HEAD failure as specified in Section 0 before any retry.
 - [ ] If success: verify portal/operator and bounded existing asset HEAD samples, additive schema and aggregate D1/R2 integrity, existing account status/terms, analytics sync/cron. Confirm shadow configured dates/cohort and no unintended strict or email activation. If failed: identify precise step, migration/promotion/rollback state and safe isolated fix. If still running: no overlapping release; report actual state.
 - [ ] Append dated outcome/evidence to this handoff in a docs-only update. Do not claim success from merge alone.
 
@@ -203,4 +218,4 @@ Tests include schema reapply preserving terms, atomic bucket/storage/seat/part l
 
 ## 11. Handoff limitations / status labels
 
-This is a repository-backed engineering snapshot, not a certification of runtime behavior. The release workflow was still running at the snapshot; merge-revision isolated CI succeeded. Strict delivery enforcement remains intentionally gated; existing analytics accounting continues. Shadow mechanism code is merged but its live window/results must be verified. Telegram bot identity was verified, not actual linked-recipient notifications. Mail adapter code exists but dedicated credential was absent and actual email not tested. Payment SQL tests passed, live payment-provider E2E remains outstanding. The previous session did not manually delete audited reservations, change unrelated product branches, or enable a new durable coordination service. Ordinary maintenance and the initiated production deployment may change production state; verify live facts instead of assuming the earlier snapshots still hold.
+This is a repository-backed engineering snapshot, not a certification of runtime behavior. The release workflow finished with failure at the pre-release public asset HEAD check, before migration or Worker promotion by this run; merge-revision isolated CI succeeded. See Section 0 for exact evidence and the next task. Strict delivery enforcement remains intentionally gated; existing analytics accounting continues. Shadow mechanism code is merged but its live window/results must be verified. Telegram bot identity was verified, not actual linked-recipient notifications. Mail adapter code exists but dedicated credential was absent and actual email not tested. Payment SQL tests passed, live payment-provider E2E remains outstanding. The previous session did not manually delete audited reservations, change unrelated product branches, or enable a new durable coordination service. Ordinary maintenance and the initiated production deployment may change production state; verify live facts instead of assuming the earlier snapshots still hold.
