@@ -93,14 +93,18 @@ async function syncTenantRouteBlock(env:Env,tenantId:string,blocked:boolean){
   const tenant=await env.MEDIA_DB.prepare("SELECT slug FROM media_tenants WHERE id=? LIMIT 1").bind(tenantId).first<any>();
   if(!tenant) return;
   for(const bucket of buckets.results||[]){
-    await env.BUCKET_DIRECTORY.put(String(tenant.slug)+"/"+String(bucket.slug),JSON.stringify({
+    const key=String(tenant.slug)+"/"+String(bucket.slug);
+    const desired={
       tenantId,
       bucketId:String(bucket.id),
       poolKey:String(bucket.pool_key),
       prefix:String(bucket.prefix),
       cacheControl:String(bucket.cache_control),
       deliveryBlocked:blocked,
-    }));
+    };
+    const existing=await env.BUCKET_DIRECTORY.get<typeof desired>(key,"json");
+    if(existing && existing.tenantId===desired.tenantId && existing.bucketId===desired.bucketId && existing.poolKey===desired.poolKey && existing.prefix===desired.prefix && existing.cacheControl===desired.cacheControl && existing.deliveryBlocked===desired.deliveryBlocked) continue;
+    await env.BUCKET_DIRECTORY.put(key,JSON.stringify(desired));
   }
 }
 
