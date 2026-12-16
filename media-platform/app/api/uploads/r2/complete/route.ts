@@ -19,7 +19,7 @@ export async function POST(request:Request){
   ).bind(objectId,reservationId,user.tenantId).first<any>();
   if(!reservation?.provider_upload_id||!reservation?.storage_key) return NextResponse.json({error:"Upload expired"},{status:409});
 
-  if(parts.length!==Math.ceil(Number(reservation.reserved_bytes)/(20*1024*1024))) return NextResponse.json({error:"Part count does not match reservation"},{status:400});
+  if(parts.length>Math.ceil(Number(reservation.reserved_bytes)/(5*1024*1024))) return NextResponse.json({error:"Part count does not match reservation"},{status:400});
   if(parts.length>10000) return NextResponse.json({error:"Too many parts"},{status:400});
   const normalized=parts.map((part:any)=>({partNumber:Number(part.partNumber),etag:String(part.etag||"")})).filter((p:any)=>Number.isInteger(p.partNumber)&&p.partNumber>0&&p.partNumber<=10000&&p.etag);
   if(normalized.some((p:any,i:number)=>p.partNumber!==i+1)) return NextResponse.json({error:"Parts must be ordered and contiguous"},{status:400});
