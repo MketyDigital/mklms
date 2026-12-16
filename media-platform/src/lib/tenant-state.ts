@@ -8,7 +8,7 @@ export async function getTenantState(tenantId: string) {
   if (!row) throw new Error("Tenant not found");
 
   const addons = await db.prepare(
-    "SELECT COALESCE(SUM(storage_bytes),0) AS storage_bytes,COALESCE(SUM(delivery_bytes),0) AS delivery_bytes,COALESCE(SUM(delivery_requests),0) AS delivery_requests FROM media_tenant_addons WHERE tenant_id=? AND starts_at<=datetime('now') AND ends_at>datetime('now')"
+    "SELECT COALESCE(SUM(storage_bytes),0) AS storage_bytes,COALESCE(SUM(delivery_bytes),0) AS delivery_bytes,COALESCE(SUM(delivery_requests),0) AS delivery_requests FROM media_tenant_addons WHERE tenant_id=? AND datetime(starts_at)<=datetime('now') AND datetime(ends_at)>datetime('now')"
   ).bind(tenantId).first<any>();
 
   const usage = await db.prepare(
