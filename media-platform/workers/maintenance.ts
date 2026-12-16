@@ -111,10 +111,11 @@ async function enforce(env:Env){
   ]);
 
   const tenants=await env.MEDIA_DB.prepare(
-    "SELECT t.id,t.status,p.monthly_usd,p.storage_bytes,p.delivery_bytes,p.delivery_requests,c.monthly_usd AS custom_monthly_usd,c.storage_bytes AS custom_storage_bytes,c.delivery_bytes AS custom_delivery_bytes,c.delivery_requests AS custom_delivery_requests,c.billing_term_months,s.status AS subscription_status,s.current_period_end FROM media_tenants t JOIN media_plans p ON p.code=t.plan_code LEFT JOIN media_tenant_commercial_terms c ON c.tenant_id=t.id LEFT JOIN media_subscriptions s ON s.tenant_id=t.id WHERE t.status IN ('active','suspended')"
+    "SELECT t.id,t.status,p.monthly_usd,p.storage_bytes,p.delivery_bytes,p.delivery_requests,c.monthly_usd AS custom_monthly_usd,c.storage_bytes AS custom_storage_bytes,c.delivery_bytes AS custom_delivery_bytes,c.delivery_requests AS custom_delivery_requests,c.billing_term_months,s.status AS subscription_status,s.current_period_end FROM media_tenants t JOIN media_plans p ON p.code=t.plan_code LEFT JOIN media_tenant_commercial_terms c ON c.tenant_id=t.id LEFT JOIN media_subscriptions s ON s.tenant_id=t.id WHERE t.status IN ('active','suspended','closed')"
   ).all<any>();
 
   for(const tenant of tenants.results||[]){
+    if(tenant.status==='closed') { await syncTenantRouteBlock(env,String(tenant.id),true); continue; }
     await ensureRenewalInvoice(env,tenant,terms as any[]);
 
     const now=Date.now();
@@ -136,13 +137,13 @@ async function enforce(env:Env){
     ).bind(String(tenant.id),String(tenant.id),String(tenant.id)).first<any>();
 
     const addons=await env.MEDIA_DB.prepare(
-      "SELECT COALESCE(SUM(storage_bytes),0) AS storage_bytes,COALESCE(SUM(delivery_bytes),0) AS delivery_bytes,COALESCE(SUM(delivery_requests),0) AS delivery_requests FROM media_tenant_addons WHERE tenant_id=? AND starts_at<=datetime('now') AND ends_at>datetime('now')"
+      "SELECT COALESCE(SUM(storage_bytes),0) AS storage_bytes,COALESCE(SUM(delivery_bytes),0) AS delivery_bytes,COALESCE(SUM(delivery_requests),0) AS delivery_requests FROM media_tenant_addons WHERE tenant_id=? AND datetime(starts_at)<=datetime('now') AND datetime(ends_at)>datetime('now')"
     ).bind(String(tenant.id)).first<any>();
 
     const storageLimit=Number(tenant.custom_storage_bytes??tenant.storage_bytes)+Number(addons?.storage_bytes??0);
     const deliveryLimit=Number(tenant.custom_delivery_bytes??tenant.delivery_bytes)+Number(addons?.delivery_bytes??0);
     const requestLimit=Number(tenant.custom_delivery_requests??tenant.delivery_requests)+Number(addons?.delivery_requests??0);
-    const usageBlocked=Number(usage?.storage_bytes||0)>=storageLimit || Number(usage?.delivery_bytes||0)>=deliveryLimit || Number(usage?.delivery_requests||0)>=requestLimit;
+    const usageBlocked=Number(usage?.delivery_bytes||0)>=deliveryLimit || Number(usage?.delivery_requests||0)>=requestLimit;
 
     const deliveryBlocked=usageBlocked || paymentBlocked || accountStatus==="suspended";
     await syncTenantRouteBlock(env,String(tenant.id),deliveryBlocked);
