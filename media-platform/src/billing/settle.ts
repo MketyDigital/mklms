@@ -1,16 +1,6 @@
 import { getMediaDb, getMediaEnv } from "../lib/postgres";
 import { getTenantState } from "../lib/tenant-state";
 
-function addMonths(date:Date,months:number){
-  const next=new Date(date);
-  const day=next.getUTCDate();
-  next.setUTCDate(1);
-  next.setUTCMonth(next.getUTCMonth()+months);
-  const maxDay=new Date(Date.UTC(next.getUTCFullYear(),next.getUTCMonth()+1,0)).getUTCDate();
-  next.setUTCDate(Math.min(day,maxDay));
-  return next;
-}
-
 export async function settleInvoice(input:{
   invoiceId:string;
   provider:"nowpayments"|"bank_transfer"|"flutterwave"|"kora";
@@ -60,13 +50,13 @@ export async function settleInvoice(input:{
     );
   } else {
     const months=Number(invoice.billing_term_months||1);
-    const existingEnd=invoice.current_period_end?new Date(String(invoice.current_period_end)):null;
-    const base=existingEnd && existingEnd.getTime()>Date.now()?existingEnd:now;
-    periodEnd=addMonths(base,months).toISOString();
+    if(![1,3,6,12].includes(months)) throw new Error("Unsupported billing term");
+    // Calculate from the subscription row inside the settlement transaction.
+    // Two different paid invoices must each extend the latest paid period.
     statements.push(
       db.prepare("UPDATE media_tenants SET status='active' WHERE id=? AND status IN ('pending','active') AND EXISTS (SELECT 1 FROM media_invoices WHERE id=? AND status='paid' AND provider_payment_id=? AND EXISTS (SELECT 1 FROM media_audit_log WHERE id=? AND action='invoice.settled'))").bind(String(invoice.tenant_id),input.invoiceId,input.paymentId,claimId),
-      db.prepare("UPDATE media_subscriptions SET status='active',payment_provider=?,checkout_provider=?,current_period_end=?,updated_at=? WHERE tenant_id=? AND EXISTS (SELECT 1 FROM media_invoices WHERE id=? AND status='paid' AND provider_payment_id=? AND EXISTS (SELECT 1 FROM media_audit_log WHERE id=? AND action='invoice.settled'))")
-        .bind(legacyProvider,input.provider,periodEnd,nowIso,String(invoice.tenant_id),input.invoiceId,input.paymentId,claimId),
+      db.prepare("UPDATE media_subscriptions SET status='active',payment_provider=?,checkout_provider=?,current_period_end=(WITH renewal(base,months) AS (SELECT CASE WHEN julianday(current_period_end)>julianday(?) THEN current_period_end ELSE ? END,?), target AS (SELECT base,date(base,'start of month',printf('+%d months',months)) AS first_day FROM renewal) SELECT date(first_day,printf('+%d days',MIN(CAST(strftime('%d',base) AS INTEGER),CAST(strftime('%d',date(first_day,'+1 month','-1 day')) AS INTEGER))-1))||'T'||strftime('%H:%M:%fZ',base) FROM target),updated_at=? WHERE tenant_id=? AND EXISTS (SELECT 1 FROM media_invoices WHERE id=? AND status='paid' AND provider_payment_id=? AND EXISTS (SELECT 1 FROM media_audit_log WHERE id=? AND action='invoice.settled'))")
+        .bind(legacyProvider,input.provider,nowIso,nowIso,months,nowIso,String(invoice.tenant_id),input.invoiceId,input.paymentId,claimId),
     );
   }
 
@@ -75,7 +65,8 @@ export async function settleInvoice(input:{
   const outcome=await db.batch(statements);
   if(!outcome[1].meta.changes && outcome[0].meta.changes) throw new Error("Settlement claim conflict");
 
-  const settled=await db.prepare("SELECT status,provider_payment_id FROM media_invoices WHERE id=? LIMIT 1").bind(input.invoiceId).first<any>();
+  const settled=await db.prepare("SELECT i.status,i.provider_payment_id,s.current_period_end FROM media_invoices i LEFT JOIN media_subscriptions s ON s.tenant_id=i.tenant_id WHERE i.id=? LIMIT 1").bind(input.invoiceId).first<any>();
+  if(purchaseType==="subscription") periodEnd=settled?.current_period_end?String(settled.current_period_end):null;
   if(String(settled?.status||"")!=="paid"){
     return {ok:false,notPayable:true,invoiceStatus:String(settled?.status||"missing")};
   }

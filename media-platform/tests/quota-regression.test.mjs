@@ -54,14 +54,14 @@ test("payment replay and simultaneous settlement attempts cannot grant entitleme
  db.exec("INSERT INTO media_invoices(id,tenant_id,reference,amount_usd,payment_method) VALUES ('i1','t','ref1',5,'invoice'),('i2','t','ref2',5,'invoice');");
  const claim=db.prepare(sql("src/billing/settle.ts","INSERT INTO media_audit_log"));
  const settle=db.prepare(sql("src/billing/settle.ts","UPDATE media_invoices SET status='paid'"));
- const extend=db.prepare(sql("src/billing/settle.ts","current_period_end=?,updated_at=?"));
+ const extend=db.prepare(sql("src/billing/settle.ts","current_period_end=(WITH renewal"));
  const time="2026-12-16T12:00:00Z";
- const attempt=(id,nonce)=>{
+ const attempt=(id,nonce,payment="pay1")=>{
    db.exec("BEGIN");
    try{
-     const claimed=claim.run(nonce,"kora",id,"{}",id,"kora","pay1").changes;
-     const paid=settle.run("invoice","kora","pay1",time,null,time,id,"kora","pay1",nonce).changes;
-     const granted=extend.run("invoice","kora","2099-02-01",time,"t",id,"pay1",nonce).changes;
+     const claimed=claim.run(nonce,"kora",id,"{}",id,"kora",payment).changes;
+     const paid=settle.run("invoice","kora",payment,time,null,time,id,"kora",payment,nonce).changes;
+     const granted=extend.run("invoice","kora",time,time,1,time,"t",id,payment,nonce).changes;
      db.exec("COMMIT");
      return [claimed,paid,granted];
    }catch(e){db.exec("ROLLBACK");throw e;}
@@ -69,8 +69,11 @@ test("payment replay and simultaneous settlement attempts cannot grant entitleme
  assert.deepEqual(attempt("i1","claim1"),[1,1,1]);
  assert.deepEqual(attempt("i1","claim2"),[0,0,0]);
  assert.deepEqual(attempt("i2","claim3"),[0,0,0]);
- assert.equal(db.prepare("SELECT current_period_end FROM media_subscriptions WHERE tenant_id='t'").get().current_period_end,"2099-02-01");
- assert.equal(db.prepare("SELECT COUNT(*) AS n FROM media_audit_log WHERE action='invoice.settled'").get().n,1);
+ assert.equal(db.prepare("SELECT current_period_end FROM media_subscriptions WHERE tenant_id='t'").get().current_period_end,"2099-02-01T00:00:00.000Z");
+ // A different payment for a second invoice must extend the already updated end.
+ assert.deepEqual(attempt("i2","claim4","pay2"),[1,1,1]);
+ assert.equal(db.prepare("SELECT current_period_end FROM media_subscriptions WHERE tenant_id='t'").get().current_period_end,"2099-03-01T00:00:00.000Z");
+ assert.equal(db.prepare("SELECT COUNT(*) AS n FROM media_audit_log WHERE action='invoice.settled'").get().n,2);
 });
 
 test("a paid renewal cannot reactivate an administrative suspension or closed account",()=>{
@@ -82,4 +85,13 @@ test("a paid renewal cannot reactivate an administrative suspension or closed ac
    activate.run("t","i","payment","claim");
    assert.equal(db.prepare("SELECT status FROM media_tenants WHERE id='t'").get().status, status==="pending"?"active":status);
  }
+});
+
+test("renewal extension clamps end-of-month dates and preserves UTC time",()=>{
+ const db=fixture();
+ db.exec("INSERT INTO media_invoices(id,tenant_id,reference,amount_usd,payment_method,status,provider_payment_id) VALUES ('i','t','ref',5,'invoice','paid','pay'); INSERT INTO media_audit_log(id,tenant_id,actor_type,actor_id,action,target_type,target_id) VALUES ('claim','t','payment','kora','invoice.settled','invoice','i'); UPDATE media_subscriptions SET current_period_end='2028-01-31T13:14:15.123Z' WHERE tenant_id='t';");
+ const extend=db.prepare(sql("src/billing/settle.ts","current_period_end=(WITH renewal"));
+ const time="2026-12-16T12:00:00Z";
+ assert.equal(extend.run("invoice","kora",time,time,1,time,"t","i","pay","claim").changes,1);
+ assert.equal(db.prepare("SELECT current_period_end FROM media_subscriptions WHERE tenant_id='t'").get().current_period_end,"2028-02-29T13:14:15.123Z");
 });
