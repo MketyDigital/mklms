@@ -70,6 +70,7 @@ export async function POST(request:Request){
       .bind(amount,String(pending.id)).run();
   }
 
+  await db.prepare("DELETE FROM media_route_sync_state WHERE tenant_id=?").bind(tenantId).run();
   const directory=getMediaEnv().BUCKET_DIRECTORY;
   if(directory && (String(current.slug)!==requestedSlug || status==="closed" || status==="suspended")){
     for(const bucket of buckets.results||[]){
