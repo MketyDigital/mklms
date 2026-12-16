@@ -47,3 +47,17 @@ test("seat allocation honors effective allowance within transactional write",()=
  db.exec("INSERT INTO media_memberships(tenant_id,user_id,role) VALUES ('t','u','owner')");
  assert.equal(q.run("u2","second","hash","t","t").changes,0);
 });
+
+test("one provider payment cannot settle two invoices; losing attempts cannot grant entitlements",()=>{
+ const db=fixture();
+ db.exec("INSERT INTO media_invoices(id,tenant_id,reference,amount_usd,payment_method) VALUES ('i1','t','ref1',5,'invoice'),('i2','t','ref2',5,'invoice');");
+ const settle=db.prepare(sql("src/billing/settle.ts","UPDATE media_invoices SET status='paid'"));
+ const claim=(id,time)=>settle.run("invoice","kora","pay1",time,null,time,id,"kora","pay1").changes;
+ assert.equal(claim("i1","2026-12-16T12:00:00Z"),1);
+ assert.equal(claim("i1","2026-12-16T12:00:01Z"),0);
+ assert.equal(claim("i2","2026-12-16T12:00:01Z"),0);
+ const extend=db.prepare(sql("src/billing/settle.ts","current_period_end=?,updated_at=?"));
+ assert.equal(extend.run("invoice","kora","2099-02-01","2026-12-16T12:00:01Z","t","i1","pay1","2026-12-16T12:00:01Z").changes,0);
+ assert.equal(extend.run("invoice","kora","2099-02-01","2026-12-16T12:00:00Z","t","i1","pay1","2026-12-16T12:00:00Z").changes,1);
+ assert.equal(db.prepare("SELECT current_period_end FROM media_subscriptions WHERE tenant_id='t'").get().current_period_end,"2099-02-01");
+});
