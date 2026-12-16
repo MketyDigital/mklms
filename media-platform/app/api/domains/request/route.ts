@@ -10,9 +10,9 @@ function valid(host:string){
 
 export async function POST(request:Request){
   const user=await getCurrentUser();
-  if(!user) return NextResponse.redirect(new URL("/login",request.url),303);
+  if(!user || !["owner","admin"].includes(user.role)) return NextResponse.redirect(new URL("/login",request.url),303);
   const state=await getTenantState(user.tenantId);
-  if(!state.enterpriseFeatures) return NextResponse.redirect(new URL("/domains?error=enterprise",request.url),303);
+  if(!state.enterpriseFeatures || state.status!=="active" || state.subscriptionStatus!=="active" || !state.renewalAt || !(Date.parse(state.renewalAt)>Date.now())) return NextResponse.redirect(new URL("/domains?error=enterprise",request.url),303);
   const form=await request.formData();
   const hostname=String(form.get("hostname")||"").trim().toLowerCase().replace(/\.$/,"");
   if(!valid(hostname)) return NextResponse.redirect(new URL("/domains?error=hostname",request.url),303);
