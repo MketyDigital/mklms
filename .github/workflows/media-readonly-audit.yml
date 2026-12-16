@@ -1,0 +1,39 @@
+name: Mkety Media isolated read-only production audit
+on:
+  push:
+    branches: [repair/media-safe-enforcement-20261216]
+    paths: [.github/workflows/media-readonly-audit.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit:
+    if: github.ref == 'refs/heads/repair/media-safe-enforcement-20261216'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+    steps:
+      - name: Read aggregate Media integrity checks only
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$CLOUDFLARE_ACCOUNT_ID"
+          test -n "$CLOUDFLARE_API_TOKEN"
+          base="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
+          db=$(curl -fsS "$base/d1/database?per_page=100" -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" | jq -er '.result[] | select(.name=="mkety-media") | (.uuid // .id)')
+          query() {
+            local payload
+            payload=$(jq -nc --arg sql "$1" '{sql:$sql}')
+            curl -fsS "$base/d1/database/$db/query" -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -H "Content-Type: application/json" --data "$payload" | jq -e 'if .success then .result[0].results else error("Read-only audit query failed") end'
+          }
+          # No account names, object keys, URLs, IDs, credentials, or customer records in public logs.
+          query "SELECT COUNT(*) AS tenants, SUM(CASE WHEN status='active' THEN 1 ELSE 0 END) AS active, SUM(CASE WHEN status='suspended' THEN 1 ELSE 0 END) AS suspended, SUM(CASE WHEN status='closed' THEN 1 ELSE 0 END) AS closed FROM media_tenants"
+          query "SELECT COUNT(*) AS active_without_current_payment FROM media_tenants t LEFT JOIN media_subscriptions s ON s.tenant_id=t.id WHERE t.status='active' AND (s.status IS NULL OR s.status<>'active' OR datetime(s.current_period_end) IS NULL OR datetime(s.current_period_end)<=datetime('now'))"
+          query "SELECT COUNT(*) AS ready_objects, COALESCE(SUM(size_bytes),0) AS metadata_bytes FROM media_objects WHERE status='ready'"
+          query "SELECT COUNT(*) AS expired_uncommitted_reservations FROM media_quota_reservations WHERE committed_at IS NULL AND datetime(expires_at)<=datetime('now')"
+          query "SELECT COUNT(*) AS invalid_plan_rows FROM media_plans WHERE monthly_usd<0 OR storage_bytes<0 OR delivery_bytes<0 OR delivery_requests<0 OR logical_buckets<0 OR team_seats<1 OR max_object_bytes<=0"
+          query "SELECT COUNT(*) AS tenants_over_bucket_limit FROM media_tenants t JOIN media_plans p ON p.code=t.plan_code LEFT JOIN media_tenant_commercial_terms c ON c.tenant_id=t.id WHERE (SELECT COUNT(*) FROM media_buckets b WHERE b.tenant_id=t.id)>COALESCE(c.logical_buckets,p.logical_buckets)"
+          query "SELECT COUNT(*) AS tenants_over_seat_limit FROM media_tenants t JOIN media_plans p ON p.code=t.plan_code LEFT JOIN media_tenant_commercial_terms c ON c.tenant_id=t.id WHERE (SELECT COUNT(*) FROM media_memberships m WHERE m.tenant_id=t.id)>COALESCE(c.team_seats,p.team_seats)"
+          query "SELECT COUNT(*) AS tenants_over_storage_limit FROM media_tenants t JOIN media_plans p ON p.code=t.plan_code LEFT JOIN media_tenant_commercial_terms c ON c.tenant_id=t.id WHERE (SELECT COALESCE(SUM(o.size_bytes),0) FROM media_objects o JOIN media_buckets b ON b.id=o.bucket_id WHERE b.tenant_id=t.id AND o.status='ready')>COALESCE(c.storage_bytes,p.storage_bytes)+(SELECT COALESCE(SUM(a.storage_bytes),0) FROM media_tenant_addons a WHERE a.tenant_id=t.id AND datetime(a.starts_at)<=datetime('now') AND datetime(a.ends_at)>datetime('now'))"
