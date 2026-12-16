@@ -51,20 +51,27 @@ jobs:
           account=os.environ["CLOUDFLARE_ACCOUNT_ID"]
           token=os.environ["CLOUDFLARE_API_TOKEN"]
           base=f"https://api.cloudflare.com/client/v4/accounts/{account}/r2/buckets/mkety-media-storage/objects"
-          checked=missing=mismatch=errors=0
-          for row in expected:
-              key=urllib.parse.quote(row["storage_key"],safe="")
-              req=urllib.request.Request(base+"/"+key,headers={"Authorization":"Bearer "+token},method="HEAD")
-              try:
-                  with urllib.request.urlopen(req,timeout=15) as response:
-                      size=response.headers.get("Content-Length")
-                      if size is None: errors+=1
-                      elif int(size)!=int(row["size_bytes"]): mismatch+=1
-                      else: checked+=1
-              except urllib.error.HTTPError as exc:
-                  if exc.code==404: missing+=1
-                  else: errors+=1
-              except Exception: errors+=1
-          print(json.dumps({"r2_expected":len(expected),"r2_size_verified":checked,"r2_missing":missing,"r2_size_mismatch":mismatch,"r2_check_errors":errors}))
-          if missing or mismatch or errors: sys.exit(1)
+          actual={}
+          cursor=None
+          pages=0
+          while True:
+              args={"per_page":1000}
+              if cursor: args["cursor"]=cursor
+              req=urllib.request.Request(base+"?"+urllib.parse.urlencode(args),headers={"Authorization":"Bearer "+token})
+              with urllib.request.urlopen(req,timeout=20) as response:
+                  payload=json.load(response)
+              if not payload.get("success"): raise SystemExit("R2 list failed")
+              pages+=1
+              for obj in payload["result"]:
+                  actual[obj["key"]]=int(obj["size"])
+              info=payload.get("result_info") or {}
+              if not info.get("is_truncated"): break
+              next_cursor=info.get("cursor")
+              if not next_cursor or next_cursor==cursor or pages>=10: raise SystemExit("R2 audit pagination limit")
+              cursor=next_cursor
+          expected_map={row["storage_key"]:int(row["size_bytes"]) for row in expected}
+          missing=sum(key not in actual for key in expected_map)
+          mismatch=sum(key in actual and actual[key]!=size for key,size in expected_map.items())
+          print(json.dumps({"r2_expected":len(expected_map),"r2_size_verified":len(expected_map)-missing-mismatch,"r2_missing":missing,"r2_size_mismatch":mismatch,"r2_not_in_ready_metadata":len(actual.keys()-expected_map.keys()),"r2_list_requests":pages}))
+          if missing or mismatch: sys.exit(1)
           PY
