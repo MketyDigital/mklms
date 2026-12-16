@@ -16,15 +16,19 @@ export async function PUT(request:Request){
 
   const db=getMediaDb();
   const reservation=await db.prepare(
-    "SELECT r.provider_upload_id,r.storage_key FROM media_quota_reservations r WHERE r.id=? AND r.tenant_id=? AND r.committed_at IS NULL AND datetime(r.expires_at)>datetime('now') LIMIT 1"
+    "SELECT r.provider_upload_id,r.storage_key,r.reserved_bytes FROM media_quota_reservations r WHERE r.id=? AND r.tenant_id=? AND r.committed_at IS NULL AND datetime(r.expires_at)>datetime('now') LIMIT 1"
   ).bind(reservationId,user.tenantId).first<any>();
   if(!reservation?.provider_upload_id||!reservation?.storage_key) return NextResponse.json({error:"Upload expired"},{status:409});
 
   const bucket=getMediaEnv().MEDIA_R2_BUCKET;
   if(!bucket) return NextResponse.json({error:"R2 unavailable"},{status:503});
 
+  const expectedSize=Number(reservation.reserved_bytes);
+  const chunkSize=20*1024*1024;
+  const expectedPartSize=Math.min(chunkSize,expectedSize-(partNumber-1)*chunkSize);
+  if(!Number.isSafeInteger(expectedSize)||expectedPartSize<=0) return NextResponse.json({error:"Part exceeds reservation"},{status:413});
   const body=await request.arrayBuffer();
-  if(body.byteLength<=0 || body.byteLength>25*1024*1024) return NextResponse.json({error:"Invalid chunk size"},{status:413});
+  if(body.byteLength<=0 || body.byteLength!==expectedPartSize) return NextResponse.json({error:"Invalid chunk size"},{status:413});
 
   const multipart=bucket.resumeMultipartUpload(String(reservation.storage_key),String(reservation.provider_upload_id));
   const uploaded=await multipart.uploadPart(partNumber,body);
