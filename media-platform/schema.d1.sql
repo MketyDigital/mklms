@@ -440,3 +440,12 @@ CREATE TABLE IF NOT EXISTS media_upload_parts (
   PRIMARY KEY(reservation_id,part_number)
 );
 CREATE INDEX IF NOT EXISTS media_quota_reservations_tenant_idx ON media_quota_reservations(tenant_id,committed_at,expires_at);
+
+-- Last successfully synchronized routing state. Reconcile all routes periodically
+-- to recover from interrupted or out-of-band changes; otherwise skip unchanged tenants.
+CREATE TABLE IF NOT EXISTS media_route_sync_state (
+  tenant_id TEXT PRIMARY KEY REFERENCES media_tenants(id) ON DELETE CASCADE,
+  tenant_slug TEXT NOT NULL,
+  blocked INTEGER NOT NULL CHECK(blocked IN (0,1)),
+  synced_at TEXT NOT NULL
+);
