@@ -20,6 +20,7 @@ portal.routes = [{ pattern: "media.mkety.com", custom_domain: true }];
 await save("wrangler.production.jsonc", portal);
 
 const assets = await load("wrangler.delivery.jsonc");
+assets.d1_databases[0].database_id = d1Id;
 assets.kv_namespaces[0].id = kvId;
 assets.r2_buckets[0].bucket_name = r2Bucket;
 assets.vars = { ...(assets.vars ?? {}), MEDIA_R2_ENABLED: "true" };

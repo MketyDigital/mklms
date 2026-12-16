@@ -1,7 +1,8 @@
 import { createProvider } from "../src/providers/factory";
 import type { MediaProviderEnv } from "../src/config/providers";
+import { authorizeDelivery,quotaEnabled,type QuotaEnv } from "./delivery-quota";
 
-export interface Env extends MediaProviderEnv {
+export interface Env extends MediaProviderEnv,QuotaEnv {
   BUCKET_DIRECTORY: KVNamespace;
   MEDIA_R2_BUCKET?: R2Bucket;
   MEDIA_USAGE_ANALYTICS?: AnalyticsEngineDataset;
@@ -35,6 +36,18 @@ function inlinePreview(response:Response,enabled:boolean){
   if(!safeTypes.has(type)) return new Response("Preview is not available for this file type",{status:415,headers:{"Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
   response.headers.set("content-disposition","inline");
   return response;
+}
+
+async function quotaResponse(env:Env,route:BucketRoute,response:Response,method:string,ctx:ExecutionContext){
+  if(!quotaEnabled(env,route.tenantId))return null;
+  const raw=response.headers.get("content-length");
+  const bytes=method==="HEAD"?0:raw!==null&&/^\d+$/.test(raw)?Number(raw):NaN;
+  const verdict=await authorizeDelivery(env,route.tenantId,bytes);
+  if(verdict==="allowed")return null;
+  if(response.body)ctx.waitUntil(response.body.cancel().catch(()=>{}));
+  return new Response(verdict==="limit"?"Delivery allowance exhausted":"Delivery quota temporarily unavailable",{
+    status:verdict==="limit"?429:503,headers:{"Cache-Control":"no-store","Retry-After":"60"}
+  });
 }
 
 function recordUsage(env:Env,route:BucketRoute,bytes:number){
@@ -104,7 +117,11 @@ export default {
         const bytes=Number(response.headers.get("content-length")||0);
         response.headers.set("X-Mkety-Cache","HIT");
         const preview=inlinePreview(response,url.searchParams.get("preview")==="1");
-        if(preview.status!==415) recordUsage(env,route,bytes);
+        if(preview.status!==415){
+          const blocked=await quotaResponse(env,route,preview,request.method,ctx);
+          if(blocked)return blocked;
+          recordUsage(env,route,bytes);
+        }
         return preview;
       }
     }
@@ -153,6 +170,8 @@ export default {
     response.headers.set("X-Mkety-Cache","MISS");
     response=inlinePreview(response,url.searchParams.get("preview")==="1");
     if(response.status===415) return response;
+    const blocked=await quotaResponse(env,route,response,request.method,ctx);
+    if(blocked)return blocked;
     const bytes=Number(response.headers.get("content-length")||0);
     recordUsage(env,route,request.method==="GET"?bytes:0);
 

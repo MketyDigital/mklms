@@ -95,3 +95,28 @@ test("renewal extension clamps end-of-month dates and preserves UTC time",()=>{
  assert.equal(extend.run("invoice","kora",time,time,1,time,"t","i","pay","claim").changes,1);
  assert.equal(db.prepare("SELECT current_period_end FROM media_subscriptions WHERE tenant_id='t'").get().current_period_end,"2028-02-29T13:14:15.123Z");
 });
+
+test("delivery ledger atomically caps both dimensions and honors custom and add-on allowances",()=>{
+ const db=fixture();
+ const source=read("workers/delivery-quota.ts");
+ const match=source.match(/export const reserveSql=\x60([\s\S]*?)\x60;/);
+ assert.ok(match);
+ const reserve=db.prepare(match[1]);
+ const month=db.prepare("SELECT date('now','start of month') AS m").get().m;
+ db.exec("UPDATE media_tenant_commercial_terms SET delivery_bytes=100,delivery_requests=3 WHERE tenant_id='t'");
+ const grant=(bytes,requests)=>reserve.get("t",month,bytes,requests);
+ assert.ok(grant(60,1));
+ assert.equal(grant(41,1),undefined);
+ assert.ok(grant(40,1));
+ assert.equal(grant(1,1),undefined);
+ assert.ok(grant(0,1)); // HEAD counts as a request, not bandwidth.
+ assert.equal(grant(0,1),undefined);
+ assert.equal(reserve.get("t","2000-01-01",1,1),undefined);
+ db.exec("UPDATE media_tenant_commercial_terms SET delivery_bytes=110,delivery_requests=4 WHERE tenant_id='t'");
+ assert.ok(grant(10,1));
+ db.exec("UPDATE media_tenants SET status='suspended' WHERE id='t'");
+ assert.equal(grant(0,1),undefined);
+ const totals=db.prepare("SELECT reserved_bytes,reserved_requests FROM media_delivery_quota_monthly WHERE tenant_id='t'").get();
+ assert.equal(totals.reserved_bytes,110);
+ assert.equal(totals.reserved_requests,4);
+});

@@ -451,3 +451,13 @@ CREATE TABLE IF NOT EXISTS media_route_sync_state (
 );
 
 CREATE INDEX IF NOT EXISTS media_paid_payment_id_idx ON media_invoices(provider_payment_id) WHERE status='paid';
+
+-- Opt-in delivery quota reservations. Existing traffic is unaffected until a
+-- fresh-month rollout is explicitly configured on the delivery Worker.
+CREATE TABLE IF NOT EXISTS media_delivery_quota_monthly (
+  tenant_id TEXT NOT NULL REFERENCES media_tenants(id) ON DELETE CASCADE,
+  usage_month TEXT NOT NULL,
+  reserved_bytes INTEGER NOT NULL CHECK(reserved_bytes>=0),
+  reserved_requests INTEGER NOT NULL CHECK(reserved_requests>=0),
+  PRIMARY KEY(tenant_id,usage_month)
+);
