@@ -46,6 +46,9 @@ jobs:
             sed -i 's/REPLACE_WITH_MEDIA_R2_BUCKET/mkety-media-ci/g' "$file" || true
           done
 
+      - name: Quota regression tests (isolated SQLite)
+        run: node --test tests/quota-regression.test.mjs
+
       - name: TypeScript
         run: npx tsc --noEmit
 
