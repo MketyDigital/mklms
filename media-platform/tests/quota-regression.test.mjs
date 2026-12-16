@@ -48,16 +48,27 @@ test("seat allocation honors effective allowance within transactional write",()=
  assert.equal(q.run("u2","second","hash","t","t").changes,0);
 });
 
-test("one provider payment cannot settle two invoices; losing attempts cannot grant entitlements",()=>{
+
+test("payment replay and simultaneous settlement attempts cannot grant entitlements twice",()=>{
  const db=fixture();
  db.exec("INSERT INTO media_invoices(id,tenant_id,reference,amount_usd,payment_method) VALUES ('i1','t','ref1',5,'invoice'),('i2','t','ref2',5,'invoice');");
+ const claim=db.prepare(sql("src/billing/settle.ts","INSERT INTO media_audit_log"));
  const settle=db.prepare(sql("src/billing/settle.ts","UPDATE media_invoices SET status='paid'"));
- const claim=(id,time)=>settle.run("invoice","kora","pay1",time,null,time,id,"kora","pay1").changes;
- assert.equal(claim("i1","2026-12-16T12:00:00Z"),1);
- assert.equal(claim("i1","2026-12-16T12:00:01Z"),0);
- assert.equal(claim("i2","2026-12-16T12:00:01Z"),0);
  const extend=db.prepare(sql("src/billing/settle.ts","current_period_end=?,updated_at=?"));
- assert.equal(extend.run("invoice","kora","2099-02-01","2026-12-16T12:00:01Z","t","i1","pay1","2026-12-16T12:00:01Z").changes,0);
- assert.equal(extend.run("invoice","kora","2099-02-01","2026-12-16T12:00:00Z","t","i1","pay1","2026-12-16T12:00:00Z").changes,1);
+ const time="2026-12-16T12:00:00Z";
+ const attempt=(id,nonce)=>{
+   db.exec("BEGIN");
+   try{
+     const claimed=claim.run(nonce,"kora",id,"{}",id,"kora","pay1").changes;
+     const paid=settle.run("invoice","kora","pay1",time,null,time,id,"kora","pay1",nonce).changes;
+     const granted=extend.run("invoice","kora","2099-02-01",time,"t",id,"pay1",nonce).changes;
+     db.exec("COMMIT");
+     return [claimed,paid,granted];
+   }catch(e){db.exec("ROLLBACK");throw e;}
+ };
+ assert.deepEqual(attempt("i1","claim1"),[1,1,1]);
+ assert.deepEqual(attempt("i1","claim2"),[0,0,0]);
+ assert.deepEqual(attempt("i2","claim3"),[0,0,0]);
  assert.equal(db.prepare("SELECT current_period_end FROM media_subscriptions WHERE tenant_id='t'").get().current_period_end,"2099-02-01");
+ assert.equal(db.prepare("SELECT COUNT(*) AS n FROM media_audit_log WHERE action='invoice.settled'").get().n,1);
 });
