@@ -104,14 +104,14 @@ test("delivery ledger atomically caps both dimensions and honors custom and add-
  const reserve=db.prepare(match[1]);
  const month=db.prepare("SELECT date('now','start of month') AS m").get().m;
  db.exec("UPDATE media_tenant_commercial_terms SET delivery_bytes=100,delivery_requests=3 WHERE tenant_id='t'");
- const grant=(bytes,requests)=>reserve.get("t",month,bytes,requests);
+ const grant=(bytes,requests)=>reserve.get({"?1":"t","?2":month,"?3":bytes,"?4":requests});
  assert.ok(grant(60,1));
  assert.equal(grant(41,1),undefined);
  assert.ok(grant(40,1));
  assert.equal(grant(1,1),undefined);
  assert.ok(grant(0,1)); // HEAD counts as a request, not bandwidth.
  assert.equal(grant(0,1),undefined);
- assert.equal(reserve.get("t","2000-01-01",1,1),undefined);
+ assert.equal(reserve.get({"?1":"t","?2":"2000-01-01","?3":1,"?4":1}),undefined);
  db.exec("UPDATE media_tenant_commercial_terms SET delivery_bytes=110,delivery_requests=4 WHERE tenant_id='t'");
  assert.ok(grant(10,1));
  db.exec("UPDATE media_tenants SET status='suspended' WHERE id='t'");
