@@ -88,12 +88,10 @@ async function ensureRenewalInvoice(env:Env,tenant:any,terms:any[]){
   ]);
 }
 
-async function syncTenantRouteBlock(env:Env,tenantId:string,blocked:boolean){
+async function syncTenantRouteBlock(env:Env,tenantId:string,blocked:boolean,tenantSlug:string){
   const buckets=await env.MEDIA_DB.prepare("SELECT id,slug,pool_key,prefix,cache_control FROM media_buckets WHERE tenant_id=?").bind(tenantId).all<any>();
-  const tenant=await env.MEDIA_DB.prepare("SELECT slug FROM media_tenants WHERE id=? LIMIT 1").bind(tenantId).first<any>();
-  if(!tenant) return;
   for(const bucket of buckets.results||[]){
-    const key=String(tenant.slug)+"/"+String(bucket.slug);
+    const key=tenantSlug+"/"+String(bucket.slug);
     const desired={
       tenantId,
       bucketId:String(bucket.id),
@@ -106,6 +104,7 @@ async function syncTenantRouteBlock(env:Env,tenantId:string,blocked:boolean){
     if(existing && existing.tenantId===desired.tenantId && existing.bucketId===desired.bucketId && existing.poolKey===desired.poolKey && existing.prefix===desired.prefix && existing.cacheControl===desired.cacheControl && existing.deliveryBlocked===desired.deliveryBlocked) continue;
     await env.BUCKET_DIRECTORY.put(key,JSON.stringify(desired));
   }
+  await env.MEDIA_DB.prepare("INSERT INTO media_route_sync_state (tenant_id,tenant_slug,blocked,synced_at) VALUES (?,?,?,datetime('now')) ON CONFLICT(tenant_id) DO UPDATE SET tenant_slug=excluded.tenant_slug,blocked=excluded.blocked,synced_at=excluded.synced_at").bind(tenantId,tenantSlug,blocked?1:0).run();
 }
 
 async function enforce(env:Env){
@@ -115,11 +114,16 @@ async function enforce(env:Env){
   ]);
 
   const tenants=await env.MEDIA_DB.prepare(
-    "SELECT t.id,t.status,p.monthly_usd,p.storage_bytes,p.delivery_bytes,p.delivery_requests,c.monthly_usd AS custom_monthly_usd,c.storage_bytes AS custom_storage_bytes,c.delivery_bytes AS custom_delivery_bytes,c.delivery_requests AS custom_delivery_requests,c.billing_term_months,s.status AS subscription_status,s.current_period_end FROM media_tenants t JOIN media_plans p ON p.code=t.plan_code LEFT JOIN media_tenant_commercial_terms c ON c.tenant_id=t.id LEFT JOIN media_subscriptions s ON s.tenant_id=t.id WHERE t.status IN ('active','suspended','closed')"
+    "SELECT t.id,t.slug,t.status,rs.tenant_slug AS synced_slug,rs.blocked AS synced_blocked,rs.synced_at,p.monthly_usd,p.storage_bytes,p.delivery_bytes,p.delivery_requests,c.monthly_usd AS custom_monthly_usd,c.storage_bytes AS custom_storage_bytes,c.delivery_bytes AS custom_delivery_bytes,c.delivery_requests AS custom_delivery_requests,c.billing_term_months,s.status AS subscription_status,s.current_period_end FROM media_tenants t JOIN media_plans p ON p.code=t.plan_code LEFT JOIN media_tenant_commercial_terms c ON c.tenant_id=t.id LEFT JOIN media_subscriptions s ON s.tenant_id=t.id LEFT JOIN media_route_sync_state rs ON rs.tenant_id=t.id WHERE t.status IN ('active','suspended','closed')"
   ).all<any>();
 
   for(const tenant of tenants.results||[]){
-    if(tenant.status==='closed') { await syncTenantRouteBlock(env,String(tenant.id),true); continue; }
+    const syncIfChanged=async(blocked:boolean)=>{
+      const last=Date.parse(String(tenant.synced_at||"").replace(" ","T")+"Z");
+      if(String(tenant.synced_slug||"")===String(tenant.slug) && tenant.synced_blocked!==null && Number(tenant.synced_blocked)===(blocked?1:0) && Number.isFinite(last) && Date.now()-last<24*60*60*1000) return;
+      await syncTenantRouteBlock(env,String(tenant.id),blocked,String(tenant.slug));
+    };
+    if(tenant.status==='closed') { await syncIfChanged(true); continue; }
     await ensureRenewalInvoice(env,tenant,terms as any[]);
 
     const now=Date.now();
@@ -150,7 +154,7 @@ async function enforce(env:Env){
     const usageBlocked=Number(usage?.delivery_bytes||0)>=deliveryLimit || Number(usage?.delivery_requests||0)>=requestLimit;
 
     const deliveryBlocked=usageBlocked || paymentBlocked || accountStatus==="suspended";
-    await syncTenantRouteBlock(env,String(tenant.id),deliveryBlocked);
+    await syncIfChanged(deliveryBlocked);
 
     if(paymentBlocked && Boolean(enforcement.suspendDeliveryAfterGrace) && accountStatus!=="suspended"){
       await env.MEDIA_DB.prepare("UPDATE media_tenants SET status='suspended' WHERE id=? AND status='active' AND EXISTS (SELECT 1 FROM media_subscriptions s WHERE s.tenant_id=media_tenants.id AND s.status='past_due' AND datetime(s.current_period_end)<=datetime('now'))").bind(String(tenant.id)).run();
