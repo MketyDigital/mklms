@@ -42,6 +42,8 @@ const maintenance = await load("wrangler.maintenance.jsonc");
 maintenance.d1_databases[0].database_id = d1Id;
 maintenance.kv_namespaces[0].id = kvId;
 maintenance.r2_buckets[0].bucket_name = r2Bucket;
-// Disabled unless the repository owner explicitly enables service notices.
-maintenance.vars={...(maintenance.vars??{}),...quotaVars,MEDIA_CUSTOMER_NOTICES:process.env.MEDIA_CUSTOMER_NOTICES==="true"?"true":"false"};
+// Existing bot notifications are enabled by default when its configured key is available;
+// email activation requires separate acceptance and explicit opt-in.
+const notices=process.env.MEDIA_CUSTOMER_NOTICES;
+maintenance.vars={...(maintenance.vars??{}),...quotaVars,MEDIA_CUSTOMER_NOTICES:notices==="false"?"false":notices==="true"||Boolean(process.env.MEDIA_TELEGRAM_BOT_TOKEN)?"true":"false",MEDIA_CUSTOMER_EMAIL_NOTICES:process.env.MEDIA_CUSTOMER_EMAIL_NOTICES==="true"?"true":"false"};
 await save("wrangler.maintenance.production.jsonc", maintenance);

@@ -14,8 +14,9 @@ asset-path D1/KV calls, queues, namespaces or Durable Objects.
 - Email reuses Mkety Mail: POST https://api.mkety.com/v1/mail/send with a dedicated
   first-party API key scoped to mail:send and sender info@mkety.com. Store it as
   MEDIA_MKETY_MAIL_API_KEY; do not use a customer's key, bypass Mail, or change DNS.
-- Missing credentials skip their channel. The optional MEDIA_CUSTOMER_NOTICES=true
-  Worker variable enables processing only after controlled channel acceptance.
+- Missing credentials skip their channel. The existing verified bot is enabled
+  for linked owners/billing users on release, unless MEDIA_CUSTOMER_NOTICES=false.
+  Email requires separate MEDIA_CUSTOMER_EMAIL_NOTICES=true after controlled acceptance.
 - Atomic per-recipient/channel/stage claims prevent cron replay duplicates.
   Explicit rate-limit rejection may retry up to three times. Ambiguous outcomes
   remain unknown (or sending if interrupted), never automatically resent.
@@ -24,9 +25,9 @@ asset-path D1/KV calls, queues, namespaces or Durable Objects.
   credentials are stored in the claim table. No customer notices are sent
   merely by installing the code or additive schema.
 
-Before enabling: confirm the dedicated Mail key and sender against a controlled
-recipient, verify a linked private Telegram recipient, and inspect aggregate
-claim states. The maintenance Worker alone needs the bot token and Mail key.
+Before enabling email: confirm the dedicated Mail key and sender against a controlled
+recipient. Verify the first linked private Telegram recipient and inspect aggregate
+claim states; no existing linked eligible recipients were found in the pre-release audit. The maintenance Worker alone needs the bot token and Mail key.
 No changes to other product deployments or existing Mail infrastructure.
 
 ## Release configuration
@@ -34,7 +35,7 @@ No changes to other product deployments or existing Mail infrastructure.
 The guarded release script includes the existing Media bot token (using the
 same configured secret precedence as the portal) and optional dedicated Mail
 key in the staged maintenance Worker version via Wrangler's secrets file.
-No token is printed or added to source. Set the repository variable
-MEDIA_CUSTOMER_NOTICES to true only after controlled acceptance; a new Media
-release reads it into the maintenance configuration. Absence or any other
-value is disabled. No new Worker or scheduled trigger is created.
+No token is printed or added to source. Set MEDIA_CUSTOMER_NOTICES=false to disable all notices; the configured existing
+bot is otherwise enabled by default. Set MEDIA_CUSTOMER_EMAIL_NOTICES=true only
+after controlled acceptance with the dedicated key. A new Media release reads
+these variables into maintenance. No new Worker or scheduled trigger is created.

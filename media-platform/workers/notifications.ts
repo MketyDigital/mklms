@@ -5,6 +5,7 @@ export interface NoticeEnv extends QuotaEnv {
   MEDIA_TELEGRAM_BOT_TOKEN?:string;
   MEDIA_MKETY_MAIL_API_KEY?:string;
   MEDIA_CUSTOMER_NOTICES?:string;
+  MEDIA_CUSTOMER_EMAIL_NOTICES?:string;
 }
 
 type Channel="email"|"telegram";
@@ -63,7 +64,7 @@ async function deliver(env:NoticeEnv,channel:Channel,destination:string,notice:N
 
 export async function notifyCustomers(env:NoticeEnv,analyticsFresh:boolean,policy:Record<string,unknown>){
   if(env.MEDIA_CUSTOMER_NOTICES!=="true")return;
-  const telegram=Boolean(env.MEDIA_TELEGRAM_BOT_TOKEN),email=Boolean(env.MEDIA_MKETY_MAIL_API_KEY);
+  const telegram=Boolean(env.MEDIA_TELEGRAM_BOT_TOKEN),email=env.MEDIA_CUSTOMER_EMAIL_NOTICES==="true"&&Boolean(env.MEDIA_MKETY_MAIL_API_KEY);
   if(!telegram&&!email)return;
   const now=Date.now(),month=new Date(now).toISOString().slice(0,7)+"-01";
   // One scheduled aggregation, never in the public delivery request path.

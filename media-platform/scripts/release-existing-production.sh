@@ -53,12 +53,18 @@ done
 # Read only selected non-secret quota settings from the active Worker versions.
 # Refuse a live-month change: otherwise a partial ledger could be mistaken for
 # a full month, or maintenance could disable the legacy cap before delivery does.
-quota_bindings() {
+version_bindings() {
   curl -fsS "$base/workers/scripts/$1/versions/$2" "${auth[@]}" |
-    jq -ec 'select(.success) | (.result.resources.bindings // []) | map(select(.type=="plain_text" and (.name|startswith("MEDIA_DELIVERY_QUOTA_")))) | map({key:.name,value:.text}) | from_entries'
+    jq -ec 'select(.success)|.result.resources.bindings|select(type=="array")|
+      {quota:(map(select(.type=="plain_text" and (.name|startswith("MEDIA_DELIVERY_QUOTA_"))))|map({key:.name,value:.text})|from_entries),
+       required:(map(select(.type!="plain_text" and .type!="json")|{name,type,database_id,namespace_id,bucket_name,dataset,service,namespace})|sort_by(.name))}'
+}
+quota_bindings() {
+  version_bindings "$1" "$2" | jq -ec '.quota'
 }
 for i in "${!workers[@]}"; do
-  quota_bindings "${workers[$i]}" "${old[$i]}" > "$tmp/old-quota-$i.json"
+  version_bindings "${workers[$i]}" "${old[$i]}" > "$tmp/old-bindings-$i.json"
+  jq -ec '.quota' "$tmp/old-bindings-$i.json" > "$tmp/old-quota-$i.json"
 done
 # First release only: select existing active hard-cap tenants, then observe up to
 # seven full UTC days with no delivery blocking. Do not renew this pilot silently.
@@ -158,7 +164,13 @@ for i in "${!workers[@]}"; do
   WRANGLER_OUTPUT_FILE_PATH="$output" npx wrangler versions upload --config "${configs[$i]}" --keep-vars "${extra[@]}" --message "Media release $GITHUB_SHA"
   new[$i]=$(jq -ers '[.[]|select(.type=="version-upload")]|last|.version_id|select(type=="string" and length>0)' "$output")
   test "${new[$i]}" != "${old[$i]}"
-  quota_bindings "${workers[$i]}" "${new[$i]}" > "$tmp/new-quota-$i.json"
+  version_bindings "${workers[$i]}" "${new[$i]}" > "$tmp/new-bindings-$i.json"
+  jq -ec '.quota' "$tmp/new-bindings-$i.json" > "$tmp/new-quota-$i.json"
+  # Never promote a version that lost an existing secret binding or changed
+  # a previously bound database, KV namespace, bucket, dataset or service.
+  jq -e --slurpfile old "$tmp/old-bindings-$i.json" '
+    .required as $next | $old[0].required | all(. as $binding | $next|index($binding)!=null)
+  ' "$tmp/new-bindings-$i.json" >/dev/null
   # Before promotion confirm that each staged version carries the exact same
   # month/tenant/batch configuration as the generated config.
   jq -e --slurpfile config "${configs[$i]}" '

@@ -220,3 +220,29 @@ test("shadow window cannot block delivery and exact mode uses a fresh monthly le
  // Observational DB failure never propagates to the delivery response.
  await q.observeDelivery({...env,MEDIA_DB:{prepare(){throw Error("unavailable")}}},"t",50,Date.parse("2026-12-18"));
 });
+
+test("notice policy respects stages and does not backfill stale renewals",async()=>{
+ const ts=(await import("typescript")).default;
+ const transpile=(path)=>ts.transpileModule(read(path),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
+ const url="data:text/javascript;base64,"+Buffer.from(transpile("workers/delivery-quota.ts")).toString("base64");
+ const source=transpile("workers/notifications.ts").replace(/from ["']\.\/delivery-quota["']/, 'from "'+url+'"');
+ const notices=await import("data:text/javascript;base64,"+Buffer.from(source).toString("base64"));
+ const now=Date.parse("2026-12-16T12:00:00Z");
+ const end=days=>new Date(now+days*86400000).toISOString();
+ assert.equal(notices.renewalNotice(end(8),now),null);
+ assert.equal(notices.renewalNotice(end(7),now).level,1);
+ assert.equal(notices.renewalNotice(end(3),now).level,2);
+ assert.equal(notices.renewalNotice(end(1),now).level,3);
+ assert.equal(notices.renewalNotice(end(0),now).level,4);
+ assert.equal(notices.renewalNotice(end(-15),now),null);
+ const usage=(used,policy={})=>notices.usageNotice([{name:"Storage",used,limit:100}],"2026-12-01",policy);
+ assert.equal(usage(69),null);
+ assert.equal(usage(70).level,70);
+ assert.equal(usage(88).level,85);
+ assert.equal(usage(96).level,95);
+ assert.equal(usage(100).level,100);
+ assert.equal(usage(96,{warning95:false}).level,85);
+ // No live provider calls with notices disabled or absent credentials.
+ await notices.notifyCustomers({MEDIA_CUSTOMER_NOTICES:"false"},true,{});
+ await notices.notifyCustomers({MEDIA_CUSTOMER_NOTICES:"true",MEDIA_MKETY_MAIL_API_KEY:"test",MEDIA_CUSTOMER_EMAIL_NOTICES:"false"},true,{});
+});
