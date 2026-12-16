@@ -31,7 +31,7 @@ jobs:
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       MEDIA_OPERATOR_ACCESS_KEY: ${{ secrets.MEDIA_OPERATOR_ACCESS_KEY }}
-      MEDIA_OPERATOR_SESSION_SECRET: ${{ secrets.MKETY_ADMIN_SESSION_SECRET }}
+      MEDIA_OPERATOR_SESSION_SECRET: ${{ secrets.MEDIA_OPERATOR_SESSION_SECRET || secrets.MKETY_ADMIN_SESSION_SECRET }}
       NOWPAYMENTS_API_KEY: ${{ secrets.NOWPAYMENTS_API_KEY }}
       NOWPAYMENTS_IPN_SECRET: ${{ secrets.NOWPAYMENTS_IPN_SECRET }}
       FLUTTERWAVE_CLIENT_ID: ${{ secrets.FLUTTERWAVE_CLIENT_ID }}
@@ -395,8 +395,13 @@ jobs:
           test "$status" = "404"
           # Verify the freshly deployed operator key from GitHub secrets without printing it.
           # This catches successful Worker deployments whose runtime secret sync failed.
-          OPERATOR_LOGIN_STATUS=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
+          OPERATOR_LOGIN_STATUS=$(curl --silent --show-error --dump-header /tmp/media-operator-login.headers --cookie-jar /tmp/media-operator.cookies --output /dev/null --write-out '%{http_code}' \
             -X POST "https://media.mkety.com/api/operator/login" \
             --data-urlencode "accessKey=$MEDIA_OPERATOR_ACCESS_KEY")
           test "$OPERATOR_LOGIN_STATUS" = "303" || { echo "Operator login credential smoke failed"; exit 1; }
+          grep -Eiq '^location: https://media\.mkety\.com/operator[[:space:]]*
+ /tmp/media-operator-login.headers
+          grep -q mkety_media_operator /tmp/media-operator.cookies
+          test "$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' --cookie /tmp/media-operator.cookies https://media.mkety.com/operator)" = "200"
+          rm -f /tmp/media-operator-login.headers /tmp/media-operator.cookies
           echo "Mkety Media production smoke checks passed, including operator sign-in."
