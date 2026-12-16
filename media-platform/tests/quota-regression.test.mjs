@@ -166,3 +166,23 @@ test("abort database cleanup preserves a ready object and its reservation",()=>{
  assert.equal(removeObject.run("o","r").changes,1);
  assert.equal(removeReservation.run("r").changes,1);
 });
+
+test("customer notice claims deduplicate each recipient/channel/cycle and supersede earlier stages",()=>{
+ const db=fixture();
+ db.exec("INSERT INTO media_users(id,username,password_hash,status) VALUES ('u','owner','hash','active'); INSERT INTO media_memberships(tenant_id,user_id,role) VALUES ('t','u','owner')");
+ const match=read("workers/notifications.ts").match(/export const claimNoticeSql=\x60([\s\S]*?)\x60;/);
+ assert.ok(match);
+ const q=db.prepare(match[1]);
+ const claim=(channel,level,cycle="2026-12-01")=>q.run({"?1":"t","?2":"u","?3":channel,"?4":"usage","?5":cycle,"?6":level}).changes;
+ assert.equal(claim("email",85),1);
+ assert.equal(claim("email",85),0);
+ assert.equal(claim("email",70),0);
+ assert.equal(claim("telegram",85),1);
+ assert.equal(claim("email",95),1);
+ assert.equal(claim("email",85,"2027-01-01"),1);
+ db.exec("UPDATE media_customer_notices SET status='retry',updated_at='2000-01-01' WHERE channel='email' AND level=95");
+ assert.equal(claim("email",95),1);
+ assert.equal(claim("email",95),0);
+ db.exec("UPDATE media_users SET status='disabled' WHERE id='u'");
+ assert.equal(claim("email",100),0);
+});

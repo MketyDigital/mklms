@@ -1,0 +1,30 @@
+# Mkety Media service notifications
+
+Reuse the existing maintenance cron; evaluate service notices hourly. No additional
+asset-path D1/KV calls, queues, namespaces or Durable Objects.
+
+- Storage, delivery and request warnings: 70%, 85%, 95%, 100% (operator
+  warning settings respected). One combined alert for the highest newly reached
+  stage per UTC month. Lower missed stages are not backfilled.
+- Renewal reminders: 7, 3, 1 days before expiry and once after expiry; do not
+  send notices for accounts expired more than 14 days.
+- Active owners and billing users of active accounts only. Telegram uses the
+  existing private recovery connection, never an arbitrary support chat or group.
+  Registered email receives generic service notices, no credentials or asset URLs.
+- Email reuses Mkety Mail: POST https://api.mkety.com/v1/mail/send with a dedicated
+  first-party API key scoped to mail:send and sender info@mkety.com. Store it as
+  MEDIA_MKETY_MAIL_API_KEY; do not use a customer's key, bypass Mail, or change DNS.
+- Missing credentials skip their channel. The optional MEDIA_CUSTOMER_NOTICES=true
+  Worker variable enables processing only after controlled channel acceptance.
+- Atomic per-recipient/channel/stage claims prevent cron replay duplicates.
+  Explicit rate-limit rejection may retry up to three times. Ambiguous outcomes
+  remain unknown (or sending if interrupted), never automatically resent.
+  Accepted means provider accepted/queued, not final inbox delivery.
+- At most 24 provider calls per hourly run. No notification body, address or
+  credentials are stored in the claim table. No customer notices are sent
+  merely by installing the code or additive schema.
+
+Before enabling: confirm the dedicated Mail key and sender against a controlled
+recipient, verify a linked private Telegram recipient, and inspect aggregate
+claim states. The maintenance Worker alone needs the bot token and Mail key.
+No changes to other product deployments or existing Mail infrastructure.

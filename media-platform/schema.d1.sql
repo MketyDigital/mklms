@@ -461,3 +461,17 @@ CREATE TABLE IF NOT EXISTS media_delivery_quota_monthly (
   reserved_requests INTEGER NOT NULL CHECK(reserved_requests>=0),
   PRIMARY KEY(tenant_id,usage_month)
 );
+
+-- Service notice claims: no recipient addresses, message bodies or credentials.
+CREATE TABLE IF NOT EXISTS media_customer_notices (
+ tenant_id TEXT NOT NULL REFERENCES media_tenants(id) ON DELETE CASCADE,
+ user_id TEXT NOT NULL REFERENCES media_users(id) ON DELETE CASCADE,
+ channel TEXT NOT NULL CHECK(channel IN ('email','telegram')),
+ kind TEXT NOT NULL CHECK(kind IN ('usage','renewal')),
+ cycle TEXT NOT NULL,
+ level INTEGER NOT NULL,
+ status TEXT NOT NULL CHECK(status IN ('sending','accepted','retry','failed','unknown')),
+ attempts INTEGER NOT NULL DEFAULT 1,
+ updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ PRIMARY KEY(tenant_id,user_id,channel,kind,cycle,level)
+);

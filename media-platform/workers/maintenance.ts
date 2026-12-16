@@ -1,6 +1,8 @@
-import { quotaEnabled, type QuotaEnv } from "./delivery-quota";
+import { quotaEnabled } from "./delivery-quota";
 
-interface Env extends QuotaEnv {
+import { notifyCustomers, type NoticeEnv } from "./notifications";
+
+interface Env extends NoticeEnv {
   MEDIA_DB:D1Database;
   BUCKET_DIRECTORY:KVNamespace;
   MEDIA_R2_BUCKET?:R2Bucket;
@@ -187,8 +189,16 @@ async function enforce(env:Env){
 export default {
   async scheduled(_event:ScheduledEvent,env:Env,ctx:ExecutionContext){
     ctx.waitUntil((async()=>{
-      try{await syncUsage(env);}catch(error){console.error("usage sync",error);}
+      let analyticsFresh=false;
+      try{await syncUsage(env);analyticsFresh=true;}catch(error){console.error("usage sync",error);}
       try{await enforce(env);}catch(error){console.error("enforcement",error);}
+      // Reuse the existing cron; evaluate service notices only once per hour.
+      if(new Date(_event.scheduledTime).getUTCMinutes()===0 && env.MEDIA_CUSTOMER_NOTICES==="true"){
+        try{
+          const policy=await getSetting(env,"enforcement",{warning70:true,warning85:true,warning95:true});
+          await notifyCustomers(env,analyticsFresh,policy);
+        }catch{console.error("Media customer notice processing failed");}
+      }
     })());
   },
   async fetch(){
