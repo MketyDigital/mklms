@@ -53,3 +53,15 @@ mid-month or enable all tenants by wildcard. Retain historical analytics rows.
 Batch mode continues to display analytics instead of treating stranded reservation
 credits as actual delivered usage. Measure exact-mode D1 row reads/writes and
 latency against a representative tenant before deciding whether to use it broadly.
+
+## Non-blocking shadow accounting
+
+The separate daily shadow table records authorized response lengths and request
+counts for an explicitly bounded seven-day observation window. Successful
+responses continue through the existing path regardless of a shadow database
+error. Unknown response lengths are counted separately. No shadow count is
+used for billing, entitlement, or a hard cap. Daily writes are capped at
+10,000 observations per selected tenant; local isolates skip further queries
+after a rejected capped write. Compare only complete observed days to weighted
+Analytics Engine totals, and flag capped/unknown-length days. The exact monthly
+ledger stays empty until its independently configured fresh-month activation.

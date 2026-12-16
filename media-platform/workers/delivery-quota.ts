@@ -7,6 +7,9 @@ export type QuotaEnv={
   MEDIA_DELIVERY_QUOTA_START_MONTH?:string;
   MEDIA_DELIVERY_QUOTA_TENANTS?:string;
   MEDIA_DELIVERY_QUOTA_BATCH?:string;
+  MEDIA_DELIVERY_QUOTA_SHADOW_FROM?:string;
+  MEDIA_DELIVERY_QUOTA_SHADOW_UNTIL?:string;
+  MEDIA_DELIVERY_QUOTA_SHADOW_TENANTS?:string;
 };
 type Verdict="allowed"|"limit"|"unavailable";
 type Lease={month:string;until:number;bytes:number;requests:number};
@@ -90,5 +93,40 @@ export async function authorizeDelivery(env:QuotaEnv,tenant:string,bytes:number)
   }catch{
     // Fail closed for explicitly opted-in accounts only. Legacy traffic never calls D1.
     return "unavailable";
+  }
+}
+
+const shadowStopped=new Map<string,string>();
+export function quotaShadowEnabled(env:QuotaEnv,tenant:string,now=Date.now()){
+  const from=Date.parse(env.MEDIA_DELIVERY_QUOTA_SHADOW_FROM||"");
+  const until=Date.parse(env.MEDIA_DELIVERY_QUOTA_SHADOW_UNTIL||"");
+  const tenants=(env.MEDIA_DELIVERY_QUOTA_SHADOW_TENANTS||"").split(",").map(s=>s.trim());
+  return Number.isFinite(from)&&Number.isFinite(until)&&until>from&&until-from<=7*86400000&&now>=from&&now<until&&tenants.includes(tenant)&&!quotaEnabled(env,tenant,now);
+}
+
+// A bounded observational pilot: independent daily counters, no allowance
+// reservations or delivery blocking. Cap writes at 10,000 observations per
+// tenant/day. No mutable secondary index.
+export const observeSql=`INSERT INTO media_delivery_quota_shadow(tenant_id,usage_date,observed_bytes,observed_requests,unknown_length_requests)
+SELECT t.id,?2,?3,1,?4 FROM media_tenants t JOIN media_plans p ON p.code=t.plan_code
+LEFT JOIN media_tenant_commercial_terms c ON c.tenant_id=t.id
+WHERE t.id=?1 AND t.status='active' AND COALESCE(c.overage_mode,p.overage_mode)='hard-cap' AND ?3>=0 AND ?4 IN (0,1)
+ON CONFLICT(tenant_id,usage_date) DO UPDATE SET
+ observed_bytes=media_delivery_quota_shadow.observed_bytes+excluded.observed_bytes,
+ observed_requests=media_delivery_quota_shadow.observed_requests+1,
+ unknown_length_requests=media_delivery_quota_shadow.unknown_length_requests+excluded.unknown_length_requests
+WHERE media_delivery_quota_shadow.observed_requests<10000`;
+
+export async function observeDelivery(env:QuotaEnv,tenant:string,bytes:number,now=Date.now()){
+  if(!env.MEDIA_DB||!quotaShadowEnabled(env,tenant,now))return;
+  const day=new Date(now).toISOString().slice(0,10);
+  if(shadowStopped.get(tenant)===day)return;
+  const known=Number.isSafeInteger(bytes)&&bytes>=0;
+  try{
+    const result=await env.MEDIA_DB.prepare(observeSql).bind(tenant,day,known?bytes:0,known?0:1).run();
+    if(!result.meta.changes)remember(shadowStopped,tenant,day);
+  }catch{
+    // Observational failure must never change availability. Reconciliation
+    // compares this independent counter with existing indexed analytics.
   }
 }

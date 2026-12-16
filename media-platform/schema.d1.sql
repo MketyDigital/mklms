@@ -475,3 +475,14 @@ CREATE TABLE IF NOT EXISTS media_customer_notices (
  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
  PRIMARY KEY(tenant_id,user_id,channel,kind,cycle,level)
 );
+
+-- Independent observational accounting. Never used to block delivery or bill
+-- historical customer traffic. One row per tenant/day.
+CREATE TABLE IF NOT EXISTS media_delivery_quota_shadow (
+ tenant_id TEXT NOT NULL REFERENCES media_tenants(id) ON DELETE CASCADE,
+ usage_date TEXT NOT NULL,
+ observed_bytes INTEGER NOT NULL CHECK(observed_bytes>=0),
+ observed_requests INTEGER NOT NULL CHECK(observed_requests>=0),
+ unknown_length_requests INTEGER NOT NULL CHECK(unknown_length_requests>=0),
+ PRIMARY KEY(tenant_id,usage_date)
+);

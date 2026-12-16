@@ -1,6 +1,6 @@
 import { createProvider } from "../src/providers/factory";
 import type { MediaProviderEnv } from "../src/config/providers";
-import { authorizeDelivery,quotaEnabled,type QuotaEnv } from "./delivery-quota";
+import { authorizeDelivery,quotaEnabled,quotaShadowEnabled,observeDelivery,type QuotaEnv } from "./delivery-quota";
 
 export interface Env extends MediaProviderEnv,QuotaEnv {
   BUCKET_DIRECTORY: KVNamespace;
@@ -39,9 +39,16 @@ function inlinePreview(response:Response,enabled:boolean){
 }
 
 async function quotaResponse(env:Env,route:BucketRoute,response:Response,method:string,ctx:ExecutionContext){
-  if(!quotaEnabled(env,route.tenantId))return null;
+  const now=Date.now();
+  const exact=quotaEnabled(env,route.tenantId,now);
+  const shadow=!exact&&quotaShadowEnabled(env,route.tenantId,now);
+  if(!exact&&!shadow)return null;
   const raw=response.headers.get("content-length");
   const bytes=method==="HEAD"?0:raw!==null&&/^\d+$/.test(raw)?Number(raw):NaN;
+  if(shadow){
+    ctx.waitUntil(observeDelivery(env,route.tenantId,bytes,now));
+    return null;
+  }
   const verdict=await authorizeDelivery(env,route.tenantId,bytes);
   if(verdict==="allowed")return null;
   if(response.body)ctx.waitUntil(response.body.cancel().catch(()=>{}));

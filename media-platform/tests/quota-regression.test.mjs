@@ -186,3 +186,37 @@ test("customer notice claims deduplicate each recipient/channel/cycle and supers
  db.exec("UPDATE media_users SET status='disabled' WHERE id='u'");
  assert.equal(claim("email",100),0);
 });
+
+test("shadow delivery observations are independent, bounded and reject suspended tenants",()=>{
+ const db=fixture();
+ const match=read("workers/delivery-quota.ts").match(/export const observeSql=\x60([\s\S]*?)\x60;/);
+ assert.ok(match);
+ const stmt=db.prepare(match[1]);
+ const observe=(bytes,unknown)=>stmt.run({"?1":"t","?2":"2026-12-17","?3":bytes,"?4":unknown}).changes;
+ assert.equal(observe(50,0),1);
+ assert.equal(observe(0,1),1);
+ const row=db.prepare("SELECT observed_bytes,observed_requests,unknown_length_requests FROM media_delivery_quota_shadow").get();
+ assert.equal(row.observed_bytes,50);
+ assert.equal(row.observed_requests,2);
+ assert.equal(row.unknown_length_requests,1);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM media_delivery_quota_monthly").get().n,0);
+ db.exec("UPDATE media_delivery_quota_shadow SET observed_requests=10000");
+ assert.equal(observe(1,0),0);
+ db.exec("UPDATE media_tenants SET status='suspended'; DELETE FROM media_delivery_quota_shadow");
+ assert.equal(observe(1,0),0);
+});
+
+test("shadow window cannot block delivery and exact mode uses a fresh monthly ledger",async()=>{
+ const ts=(await import("typescript")).default;
+ const source=ts.transpileModule(read("workers/delivery-quota.ts"),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
+ const q=await import("data:text/javascript;base64,"+Buffer.from(source).toString("base64"));
+ const env={MEDIA_DELIVERY_QUOTA_SHADOW_FROM:"2026-12-17",MEDIA_DELIVERY_QUOTA_SHADOW_UNTIL:"2026-12-24",MEDIA_DELIVERY_QUOTA_SHADOW_TENANTS:"t",MEDIA_DELIVERY_QUOTA_START_MONTH:"2027-01-01",MEDIA_DELIVERY_QUOTA_TENANTS:"t"};
+ assert.equal(q.quotaShadowEnabled(env,"t",Date.parse("2026-12-18")),true);
+ assert.equal(q.quotaShadowEnabled(env,"other",Date.parse("2026-12-18")),false);
+ assert.equal(q.quotaShadowEnabled(env,"t",Date.parse("2026-12-24")),false);
+ assert.equal(q.quotaShadowEnabled({...env,MEDIA_DELIVERY_QUOTA_SHADOW_UNTIL:"2027-01-01"},"t",Date.parse("2026-12-18")),false);
+ assert.equal(q.quotaEnabled(env,"t",Date.parse("2026-12-31")),false);
+ assert.equal(q.quotaEnabled(env,"t",Date.parse("2027-01-01")),true);
+ // Observational DB failure never propagates to the delivery response.
+ await q.observeDelivery({...env,MEDIA_DB:{prepare(){throw Error("unavailable")}}},"t",50,Date.parse("2026-12-18"));
+});
