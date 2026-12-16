@@ -73,6 +73,7 @@ export default async function Dashboard() {
         ))}
       </div>
 
+      <p className="muted" style={{fontSize:13}}>{state.deliveryAccounting==="reserved-exact"?"Delivery usage counts authorized response bytes and requests for the current UTC month.":"Delivery and request usage is reconciled from analytics approximately every 10 minutes and may be estimated."}</p>
       {Math.max(usage.storage.percent,usage.delivery.percent,usage.requests.percent) >= 85 && (
         <p className="notice danger">You are approaching a plan limit. Upgrade or add prepaid capacity before reaching 100%.</p>
       )}

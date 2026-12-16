@@ -35,3 +35,21 @@ D1 marginal cost in exact mode is at most one counter row written per authorized
 request (plus reads for the plan/active addons). Batch mode can reduce this by up
 to 16x on suitable warm traffic, but real results depend on object sizes and
 isolate churn. No ledger queries or writes occur for unselected tenants.
+
+## Preserve existing customer accounting
+
+Existing tenants continue to record successful Worker delivery through the
+same tenant-indexed Analytics Engine dataset and retain all existing daily usage
+rows. Maintenance queries by index1 (the tenant sampling index), uses weighted
+sums, and reconciles existing daily totals without resetting them. This is
+estimated usage, not a hard real-time cap; the dashboard explains the distinction.
+
+When a fresh UTC month and a hard-cap tenant are explicitly enabled, exact
+reservation mode becomes the portal's usage source for that tenant and maintenance
+does not override the atomic ledger with sampled analytics quota blocks.
+The reporting and maintenance Workers must receive the identical start-month,
+tenant and batch variables as delivery before any activation. Do not activate
+mid-month or enable all tenants by wildcard. Retain historical analytics rows.
+Batch mode continues to display analytics instead of treating stranded reservation
+credits as actual delivered usage. Measure exact-mode D1 row reads/writes and
+latency against a representative tenant before deciding whether to use it broadly.

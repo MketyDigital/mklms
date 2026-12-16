@@ -1,4 +1,6 @@
-interface Env {
+import { quotaEnabled, type QuotaEnv } from "./delivery-quota";
+
+interface Env extends QuotaEnv {
   MEDIA_DB:D1Database;
   BUCKET_DIRECTORY:KVNamespace;
   MEDIA_R2_BUCKET?:R2Bucket;
@@ -16,9 +18,9 @@ type UsageRow={
 function uid(){return crypto.randomUUID();}
 
 async function analyticsRows(env:Env):Promise<UsageRow[]>{
-  if(!env.CLOUDFLARE_ACCOUNT_ID||!env.CLOUDFLARE_API_TOKEN) return [];
+  if(!env.CLOUDFLARE_ACCOUNT_ID||!env.CLOUDFLARE_API_TOKEN) throw new Error("Media analytics credentials unavailable");
   const sql=[
-    "SELECT blob1 AS tenantId, toDate(timestamp) AS day,",
+    "SELECT index1 AS tenantId, toDate(timestamp) AS day,",
     "SUM(double1 * _sample_interval) AS requests,",
     "SUM(double2 * _sample_interval) AS bytes",
     "FROM mkety_media_usage",
@@ -114,7 +116,7 @@ async function enforce(env:Env){
   ]);
 
   const tenants=await env.MEDIA_DB.prepare(
-    "SELECT t.id,t.slug,t.status,rs.tenant_slug AS synced_slug,rs.blocked AS synced_blocked,rs.synced_at,p.monthly_usd,p.storage_bytes,p.delivery_bytes,p.delivery_requests,c.monthly_usd AS custom_monthly_usd,c.storage_bytes AS custom_storage_bytes,c.delivery_bytes AS custom_delivery_bytes,c.delivery_requests AS custom_delivery_requests,c.billing_term_months,s.status AS subscription_status,s.current_period_end FROM media_tenants t JOIN media_plans p ON p.code=t.plan_code LEFT JOIN media_tenant_commercial_terms c ON c.tenant_id=t.id LEFT JOIN media_subscriptions s ON s.tenant_id=t.id LEFT JOIN media_route_sync_state rs ON rs.tenant_id=t.id WHERE t.status IN ('pending','active','suspended','closed')"
+    "SELECT t.id,t.slug,t.status,rs.tenant_slug AS synced_slug,rs.blocked AS synced_blocked,rs.synced_at,p.monthly_usd,p.storage_bytes,p.delivery_bytes,p.delivery_requests,COALESCE(c.overage_mode,p.overage_mode) AS overage_mode,c.monthly_usd AS custom_monthly_usd,c.storage_bytes AS custom_storage_bytes,c.delivery_bytes AS custom_delivery_bytes,c.delivery_requests AS custom_delivery_requests,c.billing_term_months,s.status AS subscription_status,s.current_period_end FROM media_tenants t JOIN media_plans p ON p.code=t.plan_code LEFT JOIN media_tenant_commercial_terms c ON c.tenant_id=t.id LEFT JOIN media_subscriptions s ON s.tenant_id=t.id LEFT JOIN media_route_sync_state rs ON rs.tenant_id=t.id WHERE t.status IN ('pending','active','suspended','closed')"
   ).all<any>();
 
   for(const tenant of tenants.results||[]){
@@ -151,7 +153,9 @@ async function enforce(env:Env){
 
     const deliveryLimit=Number(tenant.custom_delivery_bytes??tenant.delivery_bytes)+Number(addons?.delivery_bytes??0);
     const requestLimit=Number(tenant.custom_delivery_requests??tenant.delivery_requests)+Number(addons?.delivery_requests??0);
-    const usageBlocked=Number(usage?.delivery_bytes||0)>=deliveryLimit || Number(usage?.delivery_requests||0)>=requestLimit;
+    // The opted-in ledger enforces delivery directly; sampled analytics must not override it.
+    const ledgerEnforced=tenant.overage_mode==='hard-cap' && quotaEnabled(env,String(tenant.id),now);
+    const usageBlocked=!ledgerEnforced && (Number(usage?.delivery_bytes||0)>=deliveryLimit || Number(usage?.delivery_requests||0)>=requestLimit);
 
     const deliveryBlocked=usageBlocked || paymentBlocked || accountStatus==="suspended";
     await syncIfChanged(deliveryBlocked);
