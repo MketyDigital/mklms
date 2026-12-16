@@ -31,8 +31,8 @@ export async function POST(request:Request){
   await db.batch([
     db.prepare("INSERT INTO media_invoices (id,tenant_id,reference,amount_usd,payment_method,status,due_at) VALUES (?,?,?,?,'invoice','pending',?)")
       .bind(invoiceId,user.tenantId,reference,Number(addon.price_usd),dueAt),
-    db.prepare("INSERT INTO media_purchases (invoice_id,tenant_id,purchase_type,addon_code) VALUES (?,?,'addon',?)")
-      .bind(invoiceId,user.tenantId,addonCode),
+    db.prepare("INSERT INTO media_purchases (invoice_id,tenant_id,purchase_type,addon_code,metadata_json) VALUES (?,?,'addon',?,?)")
+      .bind(invoiceId,user.tenantId,addonCode,JSON.stringify({storage_bytes:Number(addon.storage_bytes),delivery_bytes:Number(addon.delivery_bytes),delivery_requests:Number(addon.delivery_requests),periodEnd:state.renewalAt})),
   ]);
 
   return NextResponse.redirect(new URL("/billing?purchase=addon",request.url),303);
