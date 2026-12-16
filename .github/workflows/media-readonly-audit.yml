@@ -1,0 +1,102 @@
+name: Mkety Media isolated read-only production audit
+on:
+  push:
+    branches: [repair/media-safe-enforcement-20261216]
+    paths: [.github/workflows/media-readonly-audit.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit:
+    if: github.ref == 'refs/heads/repair/media-safe-enforcement-20261216'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      MEDIA_TELEGRAM_BOT_TOKEN: ${{ secrets.MEDIA_TELEGRAM_BOT_TOKEN || secrets.TELEGRAM_BOT_TOKEN }}
+      MEDIA_MKETY_MAIL_API_KEY: ${{ secrets.MEDIA_MKETY_MAIL_API_KEY }}
+    steps:
+      - name: Read aggregate Media integrity checks only
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$CLOUDFLARE_ACCOUNT_ID"
+          test -n "$CLOUDFLARE_API_TOKEN"
+          base="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
+          db=$(curl -fsS "$base/d1/database?per_page=100" -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" | jq -er '.result[] | select(.name=="mkety-media") | (.uuid // .id)')
+          query() {
+            local payload
+            payload=$(jq -nc --arg sql "$1" '{sql:$sql}')
+            curl -fsS "$base/d1/database/$db/query" -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -H "Content-Type: application/json" --data "$payload" | jq -e 'if .success then .result[0].results else error("Read-only audit query failed") end'
+          }
+          # No account names, object keys, URLs, IDs, credentials, or customer records in public logs.
+          query "SELECT COUNT(*) AS tenants, SUM(CASE WHEN status='active' THEN 1 ELSE 0 END) AS active, SUM(CASE WHEN status='suspended' THEN 1 ELSE 0 END) AS suspended, SUM(CASE WHEN status='closed' THEN 1 ELSE 0 END) AS closed FROM media_tenants"
+          query "SELECT COUNT(*) AS active_without_current_payment FROM media_tenants t LEFT JOIN media_subscriptions s ON s.tenant_id=t.id WHERE t.status='active' AND (s.status IS NULL OR s.status<>'active' OR datetime(s.current_period_end) IS NULL OR datetime(s.current_period_end)<=datetime('now'))"
+          query "SELECT COUNT(*) AS ready_objects, COALESCE(SUM(size_bytes),0) AS metadata_bytes FROM media_objects WHERE status='ready'"
+          query "SELECT COUNT(*) AS expired_uncommitted_reservations FROM media_quota_reservations WHERE committed_at IS NULL AND datetime(expires_at)<=datetime('now')"
+          query "SELECT COUNT(*) AS invalid_plan_rows FROM media_plans WHERE monthly_usd<0 OR storage_bytes<0 OR delivery_bytes<0 OR delivery_requests<0 OR logical_buckets<0 OR team_seats<1 OR max_object_bytes<=0"
+          query "SELECT COUNT(*) AS tenants_over_bucket_limit FROM media_tenants t JOIN media_plans p ON p.code=t.plan_code LEFT JOIN media_tenant_commercial_terms c ON c.tenant_id=t.id WHERE (SELECT COUNT(*) FROM media_buckets b WHERE b.tenant_id=t.id)>COALESCE(c.logical_buckets,p.logical_buckets)"
+          query "SELECT COUNT(*) AS tenants_over_seat_limit FROM media_tenants t JOIN media_plans p ON p.code=t.plan_code LEFT JOIN media_tenant_commercial_terms c ON c.tenant_id=t.id WHERE (SELECT COUNT(*) FROM media_memberships m WHERE m.tenant_id=t.id)>COALESCE(c.team_seats,p.team_seats)"
+          query "SELECT COUNT(*) AS tenants_over_storage_limit FROM media_tenants t JOIN media_plans p ON p.code=t.plan_code LEFT JOIN media_tenant_commercial_terms c ON c.tenant_id=t.id WHERE (SELECT COALESCE(SUM(o.size_bytes),0) FROM media_objects o JOIN media_buckets b ON b.id=o.bucket_id WHERE b.tenant_id=t.id AND o.status='ready')>COALESCE(c.storage_bytes,p.storage_bytes)+(SELECT COALESCE(SUM(a.storage_bytes),0) FROM media_tenant_addons a WHERE a.tenant_id=t.id AND datetime(a.starts_at)<=datetime('now') AND datetime(a.ends_at)>datetime('now'))"
+          # Read-only current usage and notice readiness; no customer identifiers.
+          query "SELECT COALESCE(SUM(delivery_requests),0) AS month_requests, COALESCE(SUM(delivered_bytes),0) AS month_delivery_bytes FROM media_usage_daily WHERE usage_date>=date('now','start of month')"
+          query "SELECT COUNT(*) AS eligible_billing_recipients, COALESCE(SUM(CASE WHEN u.email IS NOT NULL AND trim(u.email)<>'' THEN 1 ELSE 0 END),0) AS registered_email_recipients, COALESCE(SUM(CASE WHEN r.linked_at IS NOT NULL AND r.telegram_chat_id IS NOT NULL THEN 1 ELSE 0 END),0) AS linked_telegram_recipients FROM media_memberships m JOIN media_users u ON u.id=m.user_id JOIN media_tenants t ON t.id=m.tenant_id JOIN media_subscriptions s ON s.tenant_id=t.id LEFT JOIN media_account_recovery_links r ON r.user_id=u.id WHERE m.role IN ('owner','billing') AND u.status='active' AND t.status='active' AND s.status IN ('active','past_due')"
+          if [[ -n "${MEDIA_MKETY_MAIL_API_KEY:-}" ]]; then echo "Dedicated Media Mail key: configured"; else echo "Dedicated Media Mail key: not configured"; fi
+          if [[ -n "${MEDIA_TELEGRAM_BOT_TOKEN:-}" ]]; then
+            if curl -fsS --max-time 15 "https://api.telegram.org/bot$MEDIA_TELEGRAM_BOT_TOKEN/getMe" 2>/dev/null | jq -e '.ok==true and .result.is_bot==true' >/dev/null; then echo "Media Telegram bot: verified"; else echo "Media Telegram bot: verification failed"; fi
+          else echo "Media Telegram bot: not configured"; fi
+          # Check the exact new analytics query without printing per-tenant rows.
+          # This is the existing Media dataset; no new data points are written.
+          if metrics=$(curl -fsS --max-time 20 "$base/analytics_engine/sql" -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" --data "SELECT index1 AS tenantId, toDate(timestamp) AS day, SUM(double1 * _sample_interval) AS requests, SUM(double2 * _sample_interval) AS bytes, MAX(_sample_interval) AS max_sample_interval FROM mkety_media_usage WHERE timestamp >= toStartOfMonth(now()) GROUP BY tenantId, day ORDER BY day ASC" 2>/dev/null); then
+            printf '%s' "$metrics" | jq -e 'if (.data|type)=="array" then {analytics_query_ok:true,groups:(.data|length),requests:([.data[]|.requests|tonumber]|add//0),bytes:([.data[]|.bytes|tonumber]|add//0),max_sample_interval:([.data[]|.max_sample_interval|tonumber]|max//0)} else error("Unexpected Media analytics response") end'
+          else echo "Indexed Media analytics query: unavailable"; exit 1; fi
+          # Verify existing release/rollback points and version metadata shape.
+          # The API response can contain private binding information; print counts only.
+          for worker in mkety-media-assets mkety-media mkety-media-maintenance; do
+            version=$(curl -fsS "$base/workers/scripts/$worker/deployments?per_page=1" -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" | jq -er 'select(.success)|.result.deployments[0].versions|select(length==1 and .[0].percentage==100)|.[0].version_id')
+            curl -fsS "$base/workers/scripts/$worker/versions/$version" -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" | jq -e 'select(.success)|.result.resources.bindings|select(type=="array")|{existing_bindings:length,secret_bindings:([.[]|select(.type=="secret_text")]|length)}'
+            printf 'Existing active version metadata verified for %s\n' "$worker"
+          done
+          shadow=$(query "SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name='media_delivery_quota_shadow'"|jq -er '.[0].n')
+          if [[ "$shadow" == 1 ]]; then
+            query "SELECT COUNT(*) AS observed_tenant_days,COALESCE(SUM(observed_requests),0) AS observed_requests,COALESCE(SUM(observed_bytes),0) AS observed_bytes,COALESCE(SUM(unknown_length_requests),0) AS unknown_length_requests,COALESCE(SUM(CASE WHEN observed_requests>=10000 THEN 1 ELSE 0 END),0) AS capped_days FROM media_delivery_quota_shadow WHERE usage_date<date('now')"
+          fi
+          # Read native R2 metadata directly, never fetch customer file contents.
+          # Keep identifiers in runner memory and print only aggregate results.
+          umask 077
+          temp=$(mktemp -d)
+          trap 'rm -rf "$temp"' EXIT
+          query "SELECT b.prefix||o.object_key AS storage_key,o.size_bytes AS size_bytes FROM media_objects o JOIN media_buckets b ON b.id=o.bucket_id WHERE o.status='ready' AND b.pool_key='r2-global' ORDER BY o.id LIMIT 501" >"$temp/expected.json"
+          python3 - "$temp/expected.json" <<'PY'
+          import json, os, sys, urllib.request, urllib.parse, urllib.error
+          expected=json.load(open(sys.argv[1]))
+          if len(expected)>500:
+              raise SystemExit("Audit bounded to 500 ready R2 objects; pagination required")
+          account=os.environ["CLOUDFLARE_ACCOUNT_ID"]
+          token=os.environ["CLOUDFLARE_API_TOKEN"]
+          base=f"https://api.cloudflare.com/client/v4/accounts/{account}/r2/buckets/mkety-media-storage/objects"
+          actual={}
+          cursor=None
+          pages=0
+          while True:
+              args={"per_page":1000}
+              if cursor: args["cursor"]=cursor
+              req=urllib.request.Request(base+"?"+urllib.parse.urlencode(args),headers={"Authorization":"Bearer "+token})
+              with urllib.request.urlopen(req,timeout=20) as response:
+                  payload=json.load(response)
+              if not payload.get("success"): raise SystemExit("R2 list failed")
+              pages+=1
+              for obj in payload["result"]:
+                  actual[obj["key"]]=int(obj["size"])
+              info=payload.get("result_info") or {}
+              if not info.get("is_truncated"): break
+              next_cursor=info.get("cursor")
+              if not next_cursor or next_cursor==cursor or pages>=10: raise SystemExit("R2 audit pagination limit")
+              cursor=next_cursor
+          expected_map={row["storage_key"]:int(row["size_bytes"]) for row in expected}
+          missing=sum(key not in actual for key in expected_map)
+          mismatch=sum(key in actual and actual[key]!=size for key,size in expected_map.items())
+          print(json.dumps({"r2_expected":len(expected_map),"r2_size_verified":len(expected_map)-missing-mismatch,"r2_missing":missing,"r2_size_mismatch":mismatch,"r2_not_in_ready_metadata":len(actual.keys()-expected_map.keys()),"r2_list_requests":pages}))
+          if missing or mismatch: sys.exit(1)
+          PY

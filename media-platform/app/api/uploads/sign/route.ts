@@ -19,7 +19,7 @@ export async function POST(request:Request){
   if(user.role==="billing") return NextResponse.json({error:"Forbidden"},{status:403});
 
   const state=await getTenantState(user.tenantId);
-  if(state.status!=="active" || state.subscriptionStatus!=="active") return NextResponse.json({error:"Account inactive or payment due"},{status:403});
+  if(state.status!=="active" || state.subscriptionStatus!=="active" || !state.renewalAt || !(Date.parse(state.renewalAt)>Date.now())) return NextResponse.json({error:"Account inactive or payment due"},{status:403});
 
   const body=await request.json().catch(()=>null) as any;
   const bucketId=String(body?.bucketId||"");
@@ -48,30 +48,23 @@ export async function POST(request:Request){
   const publicUrl="https://assets.mkety.app/"+encodeURIComponent(user.tenantSlug)+"/"+encodeURIComponent(String(bucket.slug))+"/"+objectKey;
 
   try{
+    // The conditional INSERT and pending object creation execute in one D1 batch.
+    // Re-read current commercial limits inside the write, not from a stale snapshot.
+    const allocation=await db.batch([
+      db.prepare("INSERT INTO media_quota_reservations (id,tenant_id,bucket_id,reservation_key,reserved_bytes,expires_at,storage_key) SELECT ?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM media_tenants t JOIN media_plans p ON p.code=t.plan_code LEFT JOIN media_tenant_commercial_terms c ON c.tenant_id=t.id JOIN media_subscriptions s ON s.tenant_id=t.id WHERE t.id=? AND t.status='active' AND s.status='active' AND datetime(s.current_period_end)>datetime('now') AND ?<=COALESCE(c.max_object_bytes,p.max_object_bytes) AND ?+(SELECT COALESCE(SUM(o.size_bytes),0) FROM media_objects o JOIN media_buckets b ON b.id=o.bucket_id WHERE b.tenant_id=t.id AND o.status='ready')+(SELECT COALESCE(SUM(r.reserved_bytes),0) FROM media_quota_reservations r WHERE r.tenant_id=t.id AND r.committed_at IS NULL AND datetime(r.expires_at)>datetime('now'))<=COALESCE(c.storage_bytes,p.storage_bytes)+(SELECT COALESCE(SUM(a.storage_bytes),0) FROM media_tenant_addons a WHERE a.tenant_id=t.id AND datetime(a.starts_at)<=datetime('now') AND datetime(a.ends_at)>datetime('now')))").bind(reservationId,user.tenantId,bucketId,objectId,size,expiresAt,storageKey,user.tenantId,size,size),
+      db.prepare("INSERT INTO media_objects (id,bucket_id,object_key,content_type,size_bytes,status) SELECT ?,?,?,?,?,'pending' WHERE EXISTS (SELECT 1 FROM media_quota_reservations WHERE id=?)").bind(objectId,bucketId,objectKey,contentType,size,reservationId),
+    ]);
+    if(!allocation[0].meta.changes) return NextResponse.json({error:"Storage limit reached or account inactive"},{status:409});
     if(String(bucket.pool_key)==="r2-global" && getMediaEnv().MEDIA_R2_BUCKET){
       const multipart=await getMediaEnv().MEDIA_R2_BUCKET!.createMultipartUpload(storageKey,{httpMetadata:{contentType}});
-      await db.batch([
-        db.prepare("INSERT INTO media_quota_reservations (id,tenant_id,bucket_id,reservation_key,reserved_bytes,expires_at,provider_upload_id,storage_key) VALUES (?,?,?,?,?,?,?,?)")
-          .bind(reservationId,user.tenantId,bucketId,objectId,size,expiresAt,multipart.uploadId,storageKey),
-        db.prepare("INSERT INTO media_objects (id,bucket_id,object_key,content_type,size_bytes,status) VALUES (?,?,?,?,?,'pending')")
-          .bind(objectId,bucketId,objectKey,contentType,size),
-      ]);
-      return NextResponse.json({
-        uploadMode:"r2-multipart",
-        reservationId,
-        objectId,
-        objectKey,
-        publicUrl,
-        chunkSize:20*1024*1024,
-      });
+      try {
+        await db.prepare("UPDATE media_quota_reservations SET provider_upload_id=? WHERE id=?").bind(multipart.uploadId,reservationId).run();
+      } catch(error) {
+        await multipart.abort().catch(()=>undefined);
+        throw error;
+      }
+      return NextResponse.json({uploadMode:"r2-multipart",reservationId,objectId,objectKey,publicUrl,chunkSize:20*1024*1024});
     }
-
-    await db.batch([
-      db.prepare("INSERT INTO media_quota_reservations (id,tenant_id,bucket_id,reservation_key,reserved_bytes,expires_at,storage_key) VALUES (?,?,?,?,?,?,?)")
-        .bind(reservationId,user.tenantId,bucketId,objectId,size,expiresAt,storageKey),
-      db.prepare("INSERT INTO media_objects (id,bucket_id,object_key,content_type,size_bytes,status) VALUES (?,?,?,?,?,'pending')")
-        .bind(objectId,bucketId,objectKey,contentType,size),
-    ]);
 
     const provider=createProvider(String(bucket.pool_key),getProviderEnv());
     const uploadUrl=await provider.createUploadUrl({key:storageKey,contentType,expiresInSeconds:900});

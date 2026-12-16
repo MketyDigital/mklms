@@ -1,4 +1,5 @@
-import { getMediaDb } from "./postgres";
+import { getMediaDb, getMediaEnv } from "./postgres";
+import { quotaEnabled, type QuotaEnv } from "../../workers/delivery-quota";
 
 export async function getTenantState(tenantId: string) {
   const db = getMediaDb();
@@ -8,14 +9,18 @@ export async function getTenantState(tenantId: string) {
   if (!row) throw new Error("Tenant not found");
 
   const addons = await db.prepare(
-    "SELECT COALESCE(SUM(storage_bytes),0) AS storage_bytes,COALESCE(SUM(delivery_bytes),0) AS delivery_bytes,COALESCE(SUM(delivery_requests),0) AS delivery_requests FROM media_tenant_addons WHERE tenant_id=? AND starts_at<=datetime('now') AND ends_at>datetime('now')"
+    "SELECT COALESCE(SUM(storage_bytes),0) AS storage_bytes,COALESCE(SUM(delivery_bytes),0) AS delivery_bytes,COALESCE(SUM(delivery_requests),0) AS delivery_requests FROM media_tenant_addons WHERE tenant_id=? AND datetime(starts_at)<=datetime('now') AND datetime(ends_at)>datetime('now')"
   ).bind(tenantId).first<any>();
 
   const usage = await db.prepare(
     "SELECT COALESCE((SELECT SUM(size_bytes) FROM media_objects o JOIN media_buckets b ON b.id=o.bucket_id WHERE b.tenant_id=? AND o.status='ready'),0) AS storage_bytes,COALESCE((SELECT SUM(delivered_bytes) FROM media_usage_daily WHERE tenant_id=? AND usage_date>=date('now','start of month')),0) AS delivery_bytes,COALESCE((SELECT SUM(delivery_requests) FROM media_usage_daily WHERE tenant_id=? AND usage_date>=date('now','start of month')),0) AS delivery_requests,COALESCE((SELECT COUNT(*) FROM media_buckets WHERE tenant_id=?),0) AS bucket_count"
   ).bind(tenantId,tenantId,tenantId,tenantId).first<any>();
 
+  const env=getMediaEnv() as unknown as QuotaEnv;
+  const exact=String(row.custom_overage_mode??row.overage_mode)==="hard-cap" && env.MEDIA_DELIVERY_QUOTA_BATCH!=="true" && quotaEnabled(env,tenantId);
+  const ledger=exact?await db.prepare("SELECT reserved_bytes,reserved_requests FROM media_delivery_quota_monthly WHERE tenant_id=? AND usage_month=date('now','start of month')").bind(tenantId).first<any>():null;
   return {
+    deliveryAccounting:exact?"reserved-exact":"analytics",
     id:String(row.id),
     slug:String(row.slug),
     name:String(row.name),
@@ -40,8 +45,8 @@ export async function getTenantState(tenantId: string) {
     renewalAt:row.current_period_end ? String(row.current_period_end) : null,
     prepaidBalanceUsd:Number(row.prepaid_balance ?? 0),
     storageUsedBytes:Number(usage?.storage_bytes ?? 0),
-    deliveryUsedBytes:Number(usage?.delivery_bytes ?? 0),
-    requestsUsed:Number(usage?.delivery_requests ?? 0),
+    deliveryUsedBytes:Number(exact?ledger?.reserved_bytes??0:usage?.delivery_bytes??0),
+    requestsUsed:Number(exact?ledger?.reserved_requests??0:usage?.delivery_requests??0),
     bucketsUsed:Number(usage?.bucket_count ?? 0),
   };
 }

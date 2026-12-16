@@ -32,7 +32,7 @@ export async function POST(request: Request) {
   }
 
   const db=getMediaDb();
-  const plan=await db.prepare("SELECT * FROM media_plans WHERE code=? AND active=1 LIMIT 1").bind(planCode).first<any>();
+  const plan=await db.prepare("SELECT * FROM media_plans WHERE code=? AND active=1 AND code<>'enterprise' LIMIT 1").bind(planCode).first<any>();
   if(!plan) return NextResponse.redirect(new URL("/signup?error=plan",request.url),303);
 
   const existingEmail=await db.prepare("SELECT id FROM media_users WHERE email=? COLLATE NOCASE LIMIT 1").bind(email).first();

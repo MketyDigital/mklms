@@ -416,7 +416,7 @@ async function handleMessage(message:any){
       ]);
       await telegram("sendMessage",{
         chat_id:chatId,
-        text:"✅ Telegram recovery is now connected to your Mkety Media account. If you ever forget your password, use “Forgot password” on the sign-in page and the secure reset link will be sent here.",
+        text:"✅ Telegram recovery is now connected to your Mkety Media account. If you ever forget your password, use “Forgot password” on the sign-in page and the secure reset link will be sent here. Once service notifications are enabled, account owners and billing users may also receive renewal and usage reminders in this private chat.",
       });
       return;
     }

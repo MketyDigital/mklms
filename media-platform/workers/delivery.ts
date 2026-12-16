@@ -1,7 +1,8 @@
 import { createProvider } from "../src/providers/factory";
 import type { MediaProviderEnv } from "../src/config/providers";
+import { authorizeDelivery,quotaEnabled,quotaShadowEnabled,observeDelivery,type QuotaEnv } from "./delivery-quota";
 
-export interface Env extends MediaProviderEnv {
+export interface Env extends MediaProviderEnv,QuotaEnv {
   BUCKET_DIRECTORY: KVNamespace;
   MEDIA_R2_BUCKET?: R2Bucket;
   MEDIA_USAGE_ANALYTICS?: AnalyticsEngineDataset;
@@ -37,13 +38,33 @@ function inlinePreview(response:Response,enabled:boolean){
   return response;
 }
 
+async function quotaResponse(env:Env,route:BucketRoute,response:Response,method:string,ctx:ExecutionContext){
+  const now=Date.now();
+  const exact=quotaEnabled(env,route.tenantId,now);
+  const shadow=!exact&&quotaShadowEnabled(env,route.tenantId,now);
+  if(!exact&&!shadow)return null;
+  const raw=response.headers.get("content-length");
+  const bytes=method==="HEAD"?0:raw!==null&&/^\d+$/.test(raw)?Number(raw):NaN;
+  if(shadow){
+    ctx.waitUntil(observeDelivery(env,route.tenantId,bytes,now));
+    return null;
+  }
+  const verdict=await authorizeDelivery(env,route.tenantId,bytes);
+  if(verdict==="allowed")return null;
+  if(response.body)ctx.waitUntil(response.body.cancel().catch(()=>{}));
+  return new Response(verdict==="limit"?"Delivery allowance exhausted":"Delivery quota temporarily unavailable",{
+    status:verdict==="limit"?429:503,headers:{"Cache-Control":"no-store","Retry-After":"60"}
+  });
+}
+
 function recordUsage(env:Env,route:BucketRoute,bytes:number){
   if(!env.MEDIA_USAGE_ANALYTICS) return;
-  env.MEDIA_USAGE_ANALYTICS.writeDataPoint({
+  // Metering must never interrupt public asset delivery.
+  try { env.MEDIA_USAGE_ANALYTICS.writeDataPoint({
     blobs:[route.tenantId,route.bucketId],
-    doubles:[1,Math.max(0,bytes)],
+    doubles:[1,Number.isFinite(bytes)?Math.max(0,bytes):0],
     indexes:[route.tenantId],
-  });
+  }); } catch(error) { console.error("Media usage recording failed",error); }
 }
 
 export default {
@@ -101,9 +122,14 @@ export default {
       if(cached){
         const response=new Response(cached.body,cached);
         const bytes=Number(response.headers.get("content-length")||0);
-        recordUsage(env,route,bytes);
         response.headers.set("X-Mkety-Cache","HIT");
-        return inlinePreview(response,url.searchParams.get("preview")==="1");
+        const preview=inlinePreview(response,url.searchParams.get("preview")==="1");
+        if(preview.status!==415){
+          const blocked=await quotaResponse(env,route,preview,request.method,ctx);
+          if(blocked)return blocked;
+          recordUsage(env,route,bytes);
+        }
+        return preview;
       }
     }
 
@@ -151,6 +177,8 @@ export default {
     response.headers.set("X-Mkety-Cache","MISS");
     response=inlinePreview(response,url.searchParams.get("preview")==="1");
     if(response.status===415) return response;
+    const blocked=await quotaResponse(env,route,response,request.method,ctx);
+    if(blocked)return blocked;
     const bytes=Number(response.headers.get("content-length")||0);
     recordUsage(env,route,request.method==="GET"?bytes:0);
 

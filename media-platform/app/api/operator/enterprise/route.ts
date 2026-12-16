@@ -24,7 +24,7 @@ export async function POST(request:Request){
   const infrastructure=String(form.get("infrastructure")||"automatic");
   const preferredPoolKey=String(form.get("preferredPoolKey")||"r2-global");
 
-  if(!/^[A-Za-z0-9_-]{3,40}$/.test(username)||password.length<10||!/^[a-z0-9][a-z0-9-]{1,62}$/.test(slug)||monthlyUsd<0||![1,3,6,12].includes(term)){
+  if(!/^[A-Za-z0-9_-]{3,40}$/.test(username)||password.length<10||!/^[a-z0-9][a-z0-9-]{1,62}$/.test(slug)||![monthlyUsd,storageGb,deliveryGb,requests,buckets,seats,maxObjectGb].every(n=>Number.isFinite(n)&&n>=0)||![requests,buckets,seats,Math.round(storageGb*1024**3),Math.round(deliveryGb*1024**3)].every(Number.isSafeInteger)||seats<1||maxObjectGb<=0||maxObjectGb>5||!["automatic","regional","dedicated"].includes(infrastructure)||![1,3,6,12].includes(term)){
     return NextResponse.redirect(new URL("/operator?error=enterprise",request.url),303);
   }
 

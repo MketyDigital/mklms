@@ -16,7 +16,7 @@ export async function POST(request:Request){
     await settleInvoice({invoiceId,provider:"bank_transfer",paymentId:"operator-"+crypto.randomUUID(),approvedBy:"operator-portal"});
   }
   if(action==="reject" && invoice.status==="pending"){
-    await db.prepare("UPDATE media_invoices SET status='rejected',approved_by='operator-portal',updated_at=datetime('now') WHERE id=?").bind(invoiceId).run();
+    await db.prepare("UPDATE media_invoices SET status='rejected',approved_by='operator-portal',updated_at=datetime('now') WHERE id=? AND status='pending'").bind(invoiceId).run();
   }
   return NextResponse.redirect(new URL("/operator?saved=invoice",request.url),303);
 }
