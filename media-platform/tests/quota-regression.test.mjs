@@ -153,3 +153,16 @@ test("presigned finalization retry never increments upload usage twice",()=>{
  assert.equal(db.prepare("SELECT status FROM media_objects WHERE id='o'").get().status,"ready");
  assert.ok(!read(path).includes("provider.deleteObject("));
 });
+
+test("abort database cleanup preserves a ready object and its reservation",()=>{
+ const db=fixture();
+ db.exec("INSERT INTO media_buckets(id,tenant_id,slug,pool_key,prefix) VALUES ('b','t','files','r2-global','p/'); INSERT INTO media_objects(id,bucket_id,object_key,content_type,size_bytes,status) VALUES ('o','b','obj','image/png',100,'ready'); INSERT INTO media_quota_reservations(id,tenant_id,bucket_id,reservation_key,reserved_bytes,expires_at) VALUES ('r','t','b','o',100,'2099-01-01');");
+ const path="app/api/uploads/r2/abort/route.ts";
+ const removeObject=db.prepare(sql(path,"DELETE FROM media_objects"));
+ const removeReservation=db.prepare(sql(path,"DELETE FROM media_quota_reservations"));
+ assert.equal(removeObject.run("o","r").changes,0);
+ assert.equal(removeReservation.run("r").changes,0);
+ db.exec("UPDATE media_objects SET status='pending' WHERE id='o'");
+ assert.equal(removeObject.run("o","r").changes,1);
+ assert.equal(removeReservation.run("r").changes,1);
+});

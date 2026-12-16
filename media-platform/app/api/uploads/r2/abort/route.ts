@@ -16,17 +16,26 @@ export async function POST(request:Request){
     "SELECT provider_upload_id,storage_key,reservation_key FROM media_quota_reservations WHERE id=? AND tenant_id=? AND committed_at IS NULL LIMIT 1"
   ).bind(reservationId,user.tenantId).first<any>();
 
-  if(reservation?.provider_upload_id&&reservation?.storage_key&&getMediaEnv().MEDIA_R2_BUCKET){
-    try{
-      await getMediaEnv().MEDIA_R2_BUCKET!.resumeMultipartUpload(String(reservation.storage_key),String(reservation.provider_upload_id)).abort();
-    }catch{}
+  if(!reservation) return NextResponse.json({ok:true});
+  const bucket=getMediaEnv().MEDIA_R2_BUCKET;
+  if(!reservation.provider_upload_id||!reservation.storage_key||!bucket){
+    // Do not remove the only record of an upload whose provider state is unknown.
+    return NextResponse.json({error:"Upload cannot be safely aborted; retry or contact support."},{status:409});
+  }
+  try{
+    // A prior completion might have succeeded before the database was updated.
+    // Preserve its reservation for finalization or reconciliation.
+    if(await bucket.head(String(reservation.storage_key))){
+      return NextResponse.json({error:"Upload has already completed; finalize it instead."},{status:409});
+    }
+    await bucket.resumeMultipartUpload(String(reservation.storage_key),String(reservation.provider_upload_id)).abort();
+  }catch{
+    return NextResponse.json({error:"Upload abort could not be verified; retry or contact support."},{status:409});
   }
 
-  if(reservation){
-    await db.batch([
-      db.prepare("DELETE FROM media_objects WHERE id=? AND status='pending'").bind(String(reservation.reservation_key)),
-      db.prepare("DELETE FROM media_quota_reservations WHERE id=? AND committed_at IS NULL").bind(reservationId),
-    ]);
-  }
+  await db.batch([
+    db.prepare("DELETE FROM media_objects WHERE id=? AND status='pending' AND EXISTS (SELECT 1 FROM media_quota_reservations r WHERE r.id=? AND r.reservation_key=media_objects.id AND r.committed_at IS NULL)").bind(String(reservation.reservation_key),reservationId),
+    db.prepare("DELETE FROM media_quota_reservations WHERE id=? AND committed_at IS NULL AND NOT EXISTS (SELECT 1 FROM media_objects o WHERE o.id=media_quota_reservations.reservation_key AND o.status='ready')").bind(reservationId),
+  ]);
   return NextResponse.json({ok:true});
 }
