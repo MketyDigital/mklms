@@ -1,4 +1,5 @@
 import { getMediaDb, getMediaEnv } from "../lib/postgres";
+import { getTenantState } from "../lib/tenant-state";
 
 function addMonths(date:Date,months:number){
   const next=new Date(date);
@@ -18,7 +19,7 @@ export async function settleInvoice(input:{
 }){
   const db=getMediaDb();
   const invoice=await db.prepare(
-    "SELECT i.id,i.tenant_id,i.status,i.provider_payment_id,c.billing_term_months,s.current_period_end,p.purchase_type,p.target_plan_code,p.addon_code FROM media_invoices i LEFT JOIN media_tenant_commercial_terms c ON c.tenant_id=i.tenant_id LEFT JOIN media_subscriptions s ON s.tenant_id=i.tenant_id LEFT JOIN media_purchases p ON p.invoice_id=i.id WHERE i.id=? LIMIT 1"
+    "SELECT i.id,i.tenant_id,i.status,i.provider_payment_id,c.billing_term_months,s.current_period_end,p.purchase_type,p.target_plan_code,p.addon_code,p.metadata_json FROM media_invoices i LEFT JOIN media_tenant_commercial_terms c ON c.tenant_id=i.tenant_id LEFT JOIN media_subscriptions s ON s.tenant_id=i.tenant_id LEFT JOIN media_purchases p ON p.invoice_id=i.id WHERE i.id=? LIMIT 1"
   ).bind(input.invoiceId).first<any>();
 
   if(!invoice) throw new Error("Invoice not found");
@@ -40,13 +41,15 @@ export async function settleInvoice(input:{
     const targetPlan=String(invoice.target_plan_code||"");
     if(!targetPlan) throw new Error("Upgrade target is missing");
     statements.push(
-      db.prepare("UPDATE media_tenants SET plan_code=?,status='active' WHERE id=? AND EXISTS (SELECT 1 FROM media_invoices WHERE id=? AND status='paid' AND provider_payment_id=?)").bind(targetPlan,String(invoice.tenant_id),input.invoiceId,input.paymentId),
+      db.prepare("UPDATE media_tenants SET plan_code=? WHERE id=? AND EXISTS (SELECT 1 FROM media_invoices WHERE id=? AND status='paid' AND provider_payment_id=?)").bind(targetPlan,String(invoice.tenant_id),input.invoiceId,input.paymentId),
       db.prepare("UPDATE media_tenant_commercial_terms SET base_plan_code=?,display_name=NULL,monthly_usd=NULL,storage_bytes=NULL,delivery_bytes=NULL,delivery_requests=NULL,logical_buckets=NULL,team_seats=NULL,max_object_bytes=NULL,enterprise_features=0,infrastructure_mode='automatic',preferred_pool_key='r2-global',updated_at=datetime('now') WHERE tenant_id=? AND EXISTS (SELECT 1 FROM media_invoices WHERE id=? AND status='paid' AND provider_payment_id=?)").bind(targetPlan,String(invoice.tenant_id),input.invoiceId,input.paymentId),
       db.prepare("UPDATE media_subscriptions SET status='active',payment_provider=?,checkout_provider=?,updated_at=? WHERE tenant_id=? AND EXISTS (SELECT 1 FROM media_invoices WHERE id=? AND status='paid' AND provider_payment_id=?)").bind(legacyProvider,input.provider,nowIso,String(invoice.tenant_id),input.invoiceId,input.paymentId),
     );
   } else if(purchaseType==="addon"){
     const addonCode=String(invoice.addon_code||"");
-    const addon=await db.prepare("SELECT * FROM media_addon_products WHERE code=? AND active=1 LIMIT 1").bind(addonCode).first<any>();
+    const snapshot=JSON.parse(String(invoice.metadata_json||'{}'));
+    const hasSnapshot=[snapshot.storage_bytes,snapshot.delivery_bytes,snapshot.delivery_requests].every(n=>Number.isSafeInteger(n)&&n>=0);
+    const addon=hasSnapshot?snapshot:await db.prepare("SELECT * FROM media_addon_products WHERE code=? LIMIT 1").bind(addonCode).first<any>();
     if(!addon) throw new Error("Add-on product is unavailable");
     if(!periodEnd || new Date(periodEnd).getTime()<=Date.now()) throw new Error("Active paid period required for add-on");
     statements.push(
@@ -59,7 +62,7 @@ export async function settleInvoice(input:{
     const base=existingEnd && existingEnd.getTime()>Date.now()?existingEnd:now;
     periodEnd=addMonths(base,months).toISOString();
     statements.push(
-      db.prepare("UPDATE media_tenants SET status='active' WHERE id=? AND EXISTS (SELECT 1 FROM media_invoices WHERE id=? AND status='paid' AND provider_payment_id=?)").bind(String(invoice.tenant_id),input.invoiceId,input.paymentId),
+      db.prepare("UPDATE media_tenants SET status='active' WHERE id=? AND status<>'closed' AND (status<>'suspended' OR EXISTS (SELECT 1 FROM media_subscriptions WHERE tenant_id=media_tenants.id AND status='past_due')) AND EXISTS (SELECT 1 FROM media_invoices WHERE id=? AND status='paid' AND provider_payment_id=?)").bind(String(invoice.tenant_id),input.invoiceId,input.paymentId),
       db.prepare("UPDATE media_subscriptions SET status='active',payment_provider=?,checkout_provider=?,current_period_end=?,updated_at=? WHERE tenant_id=? AND EXISTS (SELECT 1 FROM media_invoices WHERE id=? AND status='paid' AND provider_payment_id=?)")
         .bind(legacyProvider,input.provider,periodEnd,nowIso,String(invoice.tenant_id),input.invoiceId,input.paymentId),
     );
@@ -82,6 +85,8 @@ export async function settleInvoice(input:{
 
   const env=getMediaEnv();
   if(env.BUCKET_DIRECTORY){
+    const state=await getTenantState(String(invoice.tenant_id));
+    const blocked=state.status!=="active" || state.subscriptionStatus!=="active" || !state.renewalAt || !(Date.parse(state.renewalAt)>Date.now()) || state.deliveryUsedBytes>=state.deliveryLimitBytes || state.requestsUsed>=state.requestLimit;
     const tenant=await db.prepare("SELECT slug FROM media_tenants WHERE id=? LIMIT 1").bind(String(invoice.tenant_id)).first<any>();
     const buckets=await db.prepare("SELECT id,slug,pool_key,prefix,cache_control FROM media_buckets WHERE tenant_id=?").bind(String(invoice.tenant_id)).all<any>();
     if(tenant){
@@ -92,7 +97,7 @@ export async function settleInvoice(input:{
           poolKey:String(bucket.pool_key),
           prefix:String(bucket.prefix),
           cacheControl:String(bucket.cache_control),
-          deliveryBlocked:false,
+          deliveryBlocked:blocked,
         }));
       }
     }
