@@ -19,7 +19,7 @@ export async function POST(request:Request){
   if(user.role==="billing") return NextResponse.json({error:"Forbidden"},{status:403});
 
   const state=await getTenantState(user.tenantId);
-  if(state.status!=="active" || state.subscriptionStatus!=="active") return NextResponse.json({error:"Account inactive or payment due"},{status:403});
+  if(state.status!=="active" || state.subscriptionStatus!=="active" || !state.renewalAt || !(Date.parse(state.renewalAt)>Date.now())) return NextResponse.json({error:"Account inactive or payment due"},{status:403});
 
   const body=await request.json().catch(()=>null) as any;
   const bucketId=String(body?.bucketId||"");
