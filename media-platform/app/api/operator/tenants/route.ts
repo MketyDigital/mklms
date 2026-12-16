@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { isOperator } from "../../../../src/auth/operator";
 import { getMediaDb, getMediaEnv } from "../../../../src/lib/postgres";
-import { calculateTermPrice } from "../../../../src/lib/operator-settings";
+import { calculateTermPrice, getSetting } from "../../../../src/lib/operator-settings";
+import { getTenantState } from "../../../../src/lib/tenant-state";
 
 function gb(value:FormDataEntryValue|null){
   if(value===null || String(value).trim()==="") return null;
@@ -72,7 +73,19 @@ export async function POST(request:Request){
 
   await db.prepare("DELETE FROM media_route_sync_state WHERE tenant_id=?").bind(tenantId).run();
   const directory=getMediaEnv().BUCKET_DIRECTORY;
-  if(directory && (String(current.slug)!==requestedSlug || status==="closed" || status==="suspended")){
+  if(directory && (String(current.slug)!==requestedSlug || status!=="active")){
+    let blocked=status!=="active";
+    if(!blocked){
+      // A slug edit must never reopen a quota- or billing-blocked route.
+      const state=await getTenantState(tenantId);
+      const policy=await getSetting("enforcement",{graceDays:3,suspendDeliveryAfterGrace:true});
+      const end=Date.parse(state.renewalAt||"");
+      const expired=Number.isFinite(end) && end<=Date.now();
+      const pastDue=state.subscriptionStatus==="past_due" || (state.subscriptionStatus==="active" && expired);
+      const graceEnd=end+Math.max(0,Number(policy.graceDays)||0)*86400000;
+      const paymentBlocked=Boolean(policy.suspendDeliveryAfterGrace) && pastDue && (!Number.isFinite(end)||Date.now()>graceEnd);
+      blocked=paymentBlocked || state.deliveryUsedBytes>=state.deliveryLimitBytes || state.requestsUsed>=state.requestLimit;
+    }
     for(const bucket of buckets.results||[]){
       const oldKey=String(current.slug)+"/"+String(bucket.slug);
       const newKey=requestedSlug+"/"+String(bucket.slug);
@@ -82,7 +95,7 @@ export async function POST(request:Request){
         poolKey:String(bucket.pool_key),
         prefix:String(bucket.prefix),
         cacheControl:String(bucket.cache_control),
-        deliveryBlocked:status==="suspended"||status==="closed",
+        deliveryBlocked:blocked,
       }));
       if(oldKey!==newKey) await directory.delete(oldKey);
     }

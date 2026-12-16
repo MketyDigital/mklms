@@ -64,7 +64,7 @@ export async function settleInvoice(input:{
     const base=existingEnd && existingEnd.getTime()>Date.now()?existingEnd:now;
     periodEnd=addMonths(base,months).toISOString();
     statements.push(
-      db.prepare("UPDATE media_tenants SET status='active' WHERE id=? AND status<>'closed' AND (status<>'suspended' OR EXISTS (SELECT 1 FROM media_subscriptions WHERE tenant_id=media_tenants.id AND status='past_due')) AND EXISTS (SELECT 1 FROM media_invoices WHERE id=? AND status='paid' AND provider_payment_id=? AND EXISTS (SELECT 1 FROM media_audit_log WHERE id=? AND action='invoice.settled'))").bind(String(invoice.tenant_id),input.invoiceId,input.paymentId,claimId),
+      db.prepare("UPDATE media_tenants SET status='active' WHERE id=? AND status IN ('pending','active') AND EXISTS (SELECT 1 FROM media_invoices WHERE id=? AND status='paid' AND provider_payment_id=? AND EXISTS (SELECT 1 FROM media_audit_log WHERE id=? AND action='invoice.settled'))").bind(String(invoice.tenant_id),input.invoiceId,input.paymentId,claimId),
       db.prepare("UPDATE media_subscriptions SET status='active',payment_provider=?,checkout_provider=?,current_period_end=?,updated_at=? WHERE tenant_id=? AND EXISTS (SELECT 1 FROM media_invoices WHERE id=? AND status='paid' AND provider_payment_id=? AND EXISTS (SELECT 1 FROM media_audit_log WHERE id=? AND action='invoice.settled'))")
         .bind(legacyProvider,input.provider,periodEnd,nowIso,String(invoice.tenant_id),input.invoiceId,input.paymentId,claimId),
     );

@@ -114,7 +114,7 @@ async function enforce(env:Env){
   ]);
 
   const tenants=await env.MEDIA_DB.prepare(
-    "SELECT t.id,t.slug,t.status,rs.tenant_slug AS synced_slug,rs.blocked AS synced_blocked,rs.synced_at,p.monthly_usd,p.storage_bytes,p.delivery_bytes,p.delivery_requests,c.monthly_usd AS custom_monthly_usd,c.storage_bytes AS custom_storage_bytes,c.delivery_bytes AS custom_delivery_bytes,c.delivery_requests AS custom_delivery_requests,c.billing_term_months,s.status AS subscription_status,s.current_period_end FROM media_tenants t JOIN media_plans p ON p.code=t.plan_code LEFT JOIN media_tenant_commercial_terms c ON c.tenant_id=t.id LEFT JOIN media_subscriptions s ON s.tenant_id=t.id LEFT JOIN media_route_sync_state rs ON rs.tenant_id=t.id WHERE t.status IN ('active','suspended','closed')"
+    "SELECT t.id,t.slug,t.status,rs.tenant_slug AS synced_slug,rs.blocked AS synced_blocked,rs.synced_at,p.monthly_usd,p.storage_bytes,p.delivery_bytes,p.delivery_requests,c.monthly_usd AS custom_monthly_usd,c.storage_bytes AS custom_storage_bytes,c.delivery_bytes AS custom_delivery_bytes,c.delivery_requests AS custom_delivery_requests,c.billing_term_months,s.status AS subscription_status,s.current_period_end FROM media_tenants t JOIN media_plans p ON p.code=t.plan_code LEFT JOIN media_tenant_commercial_terms c ON c.tenant_id=t.id LEFT JOIN media_subscriptions s ON s.tenant_id=t.id LEFT JOIN media_route_sync_state rs ON rs.tenant_id=t.id WHERE t.status IN ('pending','active','suspended','closed')"
   ).all<any>();
 
   for(const tenant of tenants.results||[]){
@@ -123,13 +123,13 @@ async function enforce(env:Env){
       if(String(tenant.synced_slug||"")===String(tenant.slug) && tenant.synced_blocked!==null && Number(tenant.synced_blocked)===(blocked?1:0) && Number.isFinite(last) && Date.now()-last<24*60*60*1000) return;
       await syncTenantRouteBlock(env,String(tenant.id),blocked,String(tenant.slug));
     };
-    if(tenant.status==='closed') { await syncIfChanged(true); continue; }
+    if(tenant.status==='closed' || tenant.status==='pending') { await syncIfChanged(true); continue; }
     await ensureRenewalInvoice(env,tenant,terms as any[]);
 
     const now=Date.now();
     const periodEnd=tenant.current_period_end?new Date(String(tenant.current_period_end)).getTime():0;
     let subscriptionStatus=String(tenant.subscription_status||"pending");
-    let accountStatus=String(tenant.status);
+    const accountStatus=String(tenant.status);
 
     if(subscriptionStatus==="active" && periodEnd>0 && periodEnd<=now){
       subscriptionStatus="past_due";
@@ -156,10 +156,8 @@ async function enforce(env:Env){
     const deliveryBlocked=usageBlocked || paymentBlocked || accountStatus==="suspended";
     await syncIfChanged(deliveryBlocked);
 
-    if(paymentBlocked && Boolean(enforcement.suspendDeliveryAfterGrace) && accountStatus!=="suspended"){
-      await env.MEDIA_DB.prepare("UPDATE media_tenants SET status='suspended' WHERE id=? AND status='active' AND EXISTS (SELECT 1 FROM media_subscriptions s WHERE s.tenant_id=media_tenants.id AND s.status='past_due' AND datetime(s.current_period_end)<=datetime('now'))").bind(String(tenant.id)).run();
-      accountStatus="suspended";
-    }
+    // Billing restrictions are represented by subscription state, not the
+    // administrative tenant status. Renewal must not lift an operator suspension.
   }
 
   const expired=await env.MEDIA_DB.prepare(

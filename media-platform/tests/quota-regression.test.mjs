@@ -72,3 +72,14 @@ test("payment replay and simultaneous settlement attempts cannot grant entitleme
  assert.equal(db.prepare("SELECT current_period_end FROM media_subscriptions WHERE tenant_id='t'").get().current_period_end,"2099-02-01");
  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM media_audit_log WHERE action='invoice.settled'").get().n,1);
 });
+
+test("a paid renewal cannot reactivate an administrative suspension or closed account",()=>{
+ const db=fixture();
+ db.exec("INSERT INTO media_invoices(id,tenant_id,reference,amount_usd,payment_method,status,provider_payment_id) VALUES ('i','t','ref',5,'invoice','paid','payment'); INSERT INTO media_audit_log(id,tenant_id,actor_type,actor_id,action,target_type,target_id) VALUES ('claim','t','payment','kora','invoice.settled','invoice','i'); UPDATE media_subscriptions SET status='past_due' WHERE tenant_id='t';");
+ const activate=db.prepare(sql("src/billing/settle.ts","UPDATE media_tenants SET status='active'"));
+ for(const status of ["suspended","closed","pending","active"]){
+   db.prepare("UPDATE media_tenants SET status=? WHERE id='t'").run(status);
+   activate.run("t","i","payment","claim");
+   assert.equal(db.prepare("SELECT status FROM media_tenants WHERE id='t'").get().status, status==="pending"?"active":status);
+ }
+});
