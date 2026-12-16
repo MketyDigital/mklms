@@ -22,7 +22,7 @@ async function analyticsRows(env:Env):Promise<UsageRow[]>{
     "SUM(double1 * _sample_interval) AS requests,",
     "SUM(double2 * _sample_interval) AS bytes",
     "FROM mkety_media_usage",
-    "WHERE timestamp >= toStartOfMonth(now())",
+    "WHERE timestamp >= greatest(toStartOfMonth(now()), toStartOfDay(now() - INTERVAL 2 DAY))",
     "GROUP BY tenantId, day",
     "ORDER BY day ASC"
   ].join(" ");
@@ -129,12 +129,12 @@ async function enforce(env:Env){
 
     if(subscriptionStatus==="active" && periodEnd>0 && periodEnd<=now){
       subscriptionStatus="past_due";
-      await env.MEDIA_DB.prepare("UPDATE media_subscriptions SET status='past_due',updated_at=datetime('now') WHERE tenant_id=?").bind(String(tenant.id)).run();
+      await env.MEDIA_DB.prepare("UPDATE media_subscriptions SET status='past_due',updated_at=datetime('now') WHERE tenant_id=? AND status='active' AND datetime(current_period_end)<=datetime('now')").bind(String(tenant.id)).run();
     }
 
     const graceDays=Math.max(0,Number(enforcement.graceDays||0));
     const graceEnd=periodEnd+graceDays*24*60*60*1000;
-    const paymentBlocked=subscriptionStatus==="past_due" && now>graceEnd;
+    const paymentBlocked=Boolean(enforcement.suspendDeliveryAfterGrace) && subscriptionStatus==="past_due" && now>graceEnd;
 
     const usage=await env.MEDIA_DB.prepare(
       "SELECT COALESCE(SUM(delivered_bytes),0) AS delivery_bytes,COALESCE(SUM(delivery_requests),0) AS delivery_requests FROM media_usage_daily WHERE tenant_id=? AND usage_date>=date('now','start of month')"
@@ -181,9 +181,7 @@ export default {
       try{await enforce(env);}catch(error){console.error("enforcement",error);}
     })());
   },
-  async fetch(_request:Request,env:Env){
-    await syncUsage(env);
-    await enforce(env);
-    return new Response("ok");
+  async fetch(){
+    return new Response("Not Found",{status:404});
   }
 };
