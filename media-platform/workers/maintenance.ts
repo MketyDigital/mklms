@@ -45,7 +45,7 @@ async function syncUsage(env:Env){
   const rows=await analyticsRows(env);
   for(const row of rows){
     await env.MEDIA_DB.prepare(
-      "INSERT INTO media_usage_daily (tenant_id,usage_date,delivery_requests,delivered_bytes) VALUES (?,?,?,?) ON CONFLICT(tenant_id,usage_date) DO UPDATE SET delivery_requests=excluded.delivery_requests,delivered_bytes=excluded.delivered_bytes"
+      "INSERT INTO media_usage_daily (tenant_id,usage_date,delivery_requests,delivered_bytes) VALUES (?,?,?,?) ON CONFLICT(tenant_id,usage_date) DO UPDATE SET delivery_requests=excluded.delivery_requests,delivered_bytes=excluded.delivered_bytes WHERE media_usage_daily.delivery_requests<>excluded.delivery_requests OR media_usage_daily.delivered_bytes<>excluded.delivered_bytes"
     ).bind(row.tenantId,row.day,row.requests,row.bytes).run();
   }
 }
@@ -133,14 +133,13 @@ async function enforce(env:Env){
     const paymentBlocked=subscriptionStatus==="past_due" && now>graceEnd;
 
     const usage=await env.MEDIA_DB.prepare(
-      "SELECT COALESCE((SELECT SUM(size_bytes) FROM media_objects o JOIN media_buckets b ON b.id=o.bucket_id WHERE b.tenant_id=? AND o.status='ready'),0) AS storage_bytes,COALESCE((SELECT SUM(delivered_bytes) FROM media_usage_daily WHERE tenant_id=? AND usage_date>=date('now','start of month')),0) AS delivery_bytes,COALESCE((SELECT SUM(delivery_requests) FROM media_usage_daily WHERE tenant_id=? AND usage_date>=date('now','start of month')),0) AS delivery_requests"
-    ).bind(String(tenant.id),String(tenant.id),String(tenant.id)).first<any>();
-
-    const addons=await env.MEDIA_DB.prepare(
-      "SELECT COALESCE(SUM(storage_bytes),0) AS storage_bytes,COALESCE(SUM(delivery_bytes),0) AS delivery_bytes,COALESCE(SUM(delivery_requests),0) AS delivery_requests FROM media_tenant_addons WHERE tenant_id=? AND datetime(starts_at)<=datetime('now') AND datetime(ends_at)>datetime('now')"
+      "SELECT COALESCE(SUM(delivered_bytes),0) AS delivery_bytes,COALESCE(SUM(delivery_requests),0) AS delivery_requests FROM media_usage_daily WHERE tenant_id=? AND usage_date>=date('now','start of month')"
     ).bind(String(tenant.id)).first<any>();
 
-    const storageLimit=Number(tenant.custom_storage_bytes??tenant.storage_bytes)+Number(addons?.storage_bytes??0);
+    const addons=await env.MEDIA_DB.prepare(
+      "SELECT COALESCE(SUM(delivery_bytes),0) AS delivery_bytes,COALESCE(SUM(delivery_requests),0) AS delivery_requests FROM media_tenant_addons WHERE tenant_id=? AND datetime(starts_at)<=datetime('now') AND datetime(ends_at)>datetime('now')"
+    ).bind(String(tenant.id)).first<any>();
+
     const deliveryLimit=Number(tenant.custom_delivery_bytes??tenant.delivery_bytes)+Number(addons?.delivery_bytes??0);
     const requestLimit=Number(tenant.custom_delivery_requests??tenant.delivery_requests)+Number(addons?.delivery_requests??0);
     const usageBlocked=Number(usage?.delivery_bytes||0)>=deliveryLimit || Number(usage?.delivery_requests||0)>=requestLimit;
@@ -155,7 +154,7 @@ async function enforce(env:Env){
   }
 
   const expired=await env.MEDIA_DB.prepare(
-    "SELECT id,reservation_key,provider_upload_id,storage_key FROM media_quota_reservations WHERE committed_at IS NULL AND expires_at<datetime('now') LIMIT 200"
+    "SELECT id,reservation_key,provider_upload_id,storage_key FROM media_quota_reservations WHERE committed_at IS NULL AND datetime(expires_at)<datetime('now') LIMIT 200"
   ).all<any>();
   for(const row of expired.results||[]){
     if(row.provider_upload_id&&row.storage_key&&env.MEDIA_R2_BUCKET){
@@ -168,7 +167,7 @@ async function enforce(env:Env){
       env.MEDIA_DB.prepare("DELETE FROM media_quota_reservations WHERE id=? AND committed_at IS NULL").bind(String(row.id)),
     ]);
   }
-  await env.MEDIA_DB.prepare("DELETE FROM media_sessions WHERE expires_at<datetime('now','-7 days')").run();
+  await env.MEDIA_DB.prepare("DELETE FROM media_sessions WHERE datetime(expires_at)<datetime('now','-7 days')").run();
 }
 
 export default {
