@@ -39,11 +39,12 @@ function inlinePreview(response:Response,enabled:boolean){
 
 function recordUsage(env:Env,route:BucketRoute,bytes:number){
   if(!env.MEDIA_USAGE_ANALYTICS) return;
-  env.MEDIA_USAGE_ANALYTICS.writeDataPoint({
+  // Metering must never interrupt public asset delivery.
+  try { env.MEDIA_USAGE_ANALYTICS.writeDataPoint({
     blobs:[route.tenantId,route.bucketId],
-    doubles:[1,Math.max(0,bytes)],
+    doubles:[1,Number.isFinite(bytes)?Math.max(0,bytes):0],
     indexes:[route.tenantId],
-  });
+  }); } catch(error) { console.error("Media usage recording failed",error); }
 }
 
 export default {
@@ -101,9 +102,10 @@ export default {
       if(cached){
         const response=new Response(cached.body,cached);
         const bytes=Number(response.headers.get("content-length")||0);
-        recordUsage(env,route,bytes);
         response.headers.set("X-Mkety-Cache","HIT");
-        return inlinePreview(response,url.searchParams.get("preview")==="1");
+        const preview=inlinePreview(response,url.searchParams.get("preview")==="1");
+        if(preview.status!==415) recordUsage(env,route,bytes);
+        return preview;
       }
     }
 
