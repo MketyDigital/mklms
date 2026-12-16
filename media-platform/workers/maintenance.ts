@@ -69,7 +69,7 @@ async function ensureRenewalInvoice(env:Env,tenant:any,terms:any[]){
   if(end.getTime()-Date.now()>7*24*60*60*1000) return;
 
   const existing=await env.MEDIA_DB.prepare(
-    "SELECT id FROM media_invoices WHERE tenant_id=? AND status='pending' AND created_at>=datetime(?,'-14 days') LIMIT 1"
+    "SELECT i.id FROM media_invoices i LEFT JOIN media_purchases p ON p.invoice_id=i.id WHERE i.tenant_id=? AND i.status='pending' AND COALESCE(p.purchase_type,'subscription')='subscription' AND datetime(i.created_at)>=datetime(?,'-14 days') LIMIT 1"
   ).bind(String(tenant.id),String(tenant.current_period_end)).first();
   if(existing) return;
 
