@@ -19,7 +19,7 @@ export async function POST(request:Request){
   if(user.role==="billing") return new Response("Forbidden",{status:403});
 
   const state=await getTenantState(user.tenantId);
-  if(state.status!=="active" || state.subscriptionStatus!=="active") return NextResponse.redirect(new URL("/billing",request.url),303);
+  if(state.status!=="active" || state.subscriptionStatus!=="active" || !state.renewalAt || !(Date.parse(state.renewalAt)>Date.now())) return NextResponse.redirect(new URL("/billing",request.url),303);
   if(state.bucketsUsed>=state.bucketLimit) return NextResponse.redirect(new URL("/buckets?error=limit",request.url),303);
 
   const form=await request.formData();
@@ -40,8 +40,9 @@ export async function POST(request:Request){
   const cacheControl="public, max-age=86400, s-maxage=86400, stale-while-revalidate=3600";
 
   try{
-    await db.prepare("INSERT INTO media_buckets (id,tenant_id,slug,pool_key,prefix,cache_control) VALUES (?,?,?,?,?,?)")
-      .bind(id,user.tenantId,slug,poolKey,prefix,cacheControl).run();
+    const inserted=await db.prepare("INSERT INTO media_buckets (id,tenant_id,slug,pool_key,prefix,cache_control) SELECT ?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM media_buckets WHERE tenant_id=?) < (SELECT COALESCE(c.logical_buckets,p.logical_buckets) FROM media_tenants t JOIN media_plans p ON p.code=t.plan_code LEFT JOIN media_tenant_commercial_terms c ON c.tenant_id=t.id JOIN media_subscriptions s ON s.tenant_id=t.id WHERE t.id=? AND t.status='active' AND s.status='active' AND datetime(s.current_period_end)>datetime('now'))")
+      .bind(id,user.tenantId,slug,poolKey,prefix,cacheControl,user.tenantId,user.tenantId).run();
+    if(!inserted.meta.changes) return NextResponse.redirect(new URL("/buckets?error=limit",request.url),303);
 
     const directory=getMediaEnv().BUCKET_DIRECTORY;
     if(directory){
