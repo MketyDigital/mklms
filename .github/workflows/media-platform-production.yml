@@ -400,6 +400,10 @@ jobs:
             --data-urlencode "accessKey=$MEDIA_OPERATOR_ACCESS_KEY")
           test "$OPERATOR_LOGIN_STATUS" = "303" || { echo "Operator login credential smoke failed"; exit 1; }
           grep -Eiq '^location: https://media\.mkety\.com/operator[[:space:]]*
+          grep -q mkety_media_operator /tmp/media-operator.cookies
+          test "$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' --cookie /tmp/media-operator.cookies https://media.mkety.com/operator)" = "200"
+          rm -f /tmp/media-operator-login.headers /tmp/media-operator.cookies
+          echo "Mkety Media production smoke checks passed, including operator sign-in."
  /tmp/media-operator-login.headers
           grep -q mkety_media_operator /tmp/media-operator.cookies
           test "$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' --cookie /tmp/media-operator.cookies https://media.mkety.com/operator)" = "200"
