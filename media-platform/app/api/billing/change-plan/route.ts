@@ -5,7 +5,7 @@ import { getBillingTerms,calculateTermPrice } from "../../../../src/lib/operator
 
 export async function POST(request:Request){
   const user=await getCurrentUser();
-  if(!user) return NextResponse.redirect(new URL("/login",request.url),303);
+  if(!user || !["owner","admin","billing"].includes(user.role)) return NextResponse.redirect(new URL("/login",request.url),303);
   const form=await request.formData();
   const planCode=String(form.get("plan")||"");
   const term=Number(form.get("term")||1);
