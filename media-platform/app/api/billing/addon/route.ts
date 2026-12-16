@@ -6,7 +6,7 @@ import { allowMutation } from "../../../../src/lib/rate-limit";
 
 export async function POST(request:Request){
   const user=await getCurrentUser();
-  if(!user) return NextResponse.redirect(new URL("/login",request.url),303);
+  if(!user || !["owner","admin","billing"].includes(user.role)) return NextResponse.redirect(new URL("/login",request.url),303);
   if(!(await allowMutation(user.userId))) return NextResponse.redirect(new URL("/billing?error=rate",request.url),303);
 
   const state=await getTenantState(user.tenantId);
