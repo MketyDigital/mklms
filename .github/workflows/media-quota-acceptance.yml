@@ -1,0 +1,25 @@
+name: Media isolated quota acceptance
+on:
+  push:
+    branches: [audit/media-quota-acceptance-20261217]
+    paths: [.github/workflows/media-quota-acceptance.yml, media-platform/tests/delivery-worker-acceptance.test.mjs]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  fixtures:
+    if: github.ref == 'refs/heads/audit/media-quota-acceptance-20261217'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    defaults:
+      run:
+        working-directory: media-platform
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - run: npm install --no-audit --no-fund
+      - run: node --test tests/delivery-worker-acceptance.test.mjs
