@@ -1,0 +1,81 @@
+name: Media reconciled customer routes (read only)
+on:
+  push:
+    branches: [audit/media-postrelease-20261217]
+    paths: [.github/workflows/media-reconciled-customer-routes.yml]
+permissions:
+  contents: read
+jobs:
+  audit:
+    if: github.ref == 'refs/heads/audit/media-postrelease-20261217'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+    steps:
+      - name: Verify actual KV routes after usage reconciliation
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$CLOUDFLARE_ACCOUNT_ID"
+          test -n "$CLOUDFLARE_API_TOKEN"
+          base="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
+          db=$(curl -fsS "$base/d1/database?per_page=100" -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" | jq -er '.result[] | select(.name=="mkety-media") | (.uuid // .id)')
+          query() {
+            local payload
+            payload=$(jq -nc --arg sql "$1" '{sql:$sql}')
+            curl -fsS "$base/d1/database/$db/query" -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -H "Content-Type: application/json" --data "$payload" | jq -e 'if .success then .result[0].results else error("Read-only audit query failed") end'
+          }
+          umask 077
+          temp=$(mktemp -d)
+          trap 'rm -rf "$temp"' EXIT
+          query "SELECT COALESCE(SUM(delivery_requests),0) AS month_requests,COALESCE(SUM(delivered_bytes),0) AS month_delivery_bytes FROM media_usage_daily WHERE usage_date>=date('now','start of month')"
+          # Customer continuity: compare current D1 entitlement and actual KV route values.
+          # Use private runner memory/files; never log route names, account IDs or API errors.
+          query "SELECT t.id AS tenant_id,t.slug AS tenant_slug,t.status AS tenant_status,s.status AS subscription_status,CASE WHEN s.status='active' AND datetime(s.current_period_end)>datetime('now') THEN 1 ELSE 0 END AS paid_current,rs.blocked AS synced_blocked,rs.tenant_slug AS synced_slug,CASE WHEN COALESCE((SELECT SUM(delivered_bytes) FROM media_usage_daily WHERE tenant_id=t.id AND usage_date>=date('now','start of month')),0)>=COALESCE(c.delivery_bytes,p.delivery_bytes)+(SELECT COALESCE(SUM(a.delivery_bytes),0) FROM media_tenant_addons a WHERE a.tenant_id=t.id AND datetime(a.starts_at)<=datetime('now') AND datetime(a.ends_at)>datetime('now')) OR COALESCE((SELECT SUM(delivery_requests) FROM media_usage_daily WHERE tenant_id=t.id AND usage_date>=date('now','start of month')),0)>=COALESCE(c.delivery_requests,p.delivery_requests)+(SELECT COALESCE(SUM(a.delivery_requests),0) FROM media_tenant_addons a WHERE a.tenant_id=t.id AND datetime(a.starts_at)<=datetime('now') AND datetime(a.ends_at)>datetime('now')) THEN 1 ELSE 0 END AS usage_cap FROM media_tenants t JOIN media_plans p ON p.code=t.plan_code LEFT JOIN media_tenant_commercial_terms c ON c.tenant_id=t.id LEFT JOIN media_subscriptions s ON s.tenant_id=t.id LEFT JOIN media_route_sync_state rs ON rs.tenant_id=t.id ORDER BY t.id LIMIT 101" >"$temp/accounts.json"
+          query "SELECT b.id AS bucket_id,b.tenant_id,b.slug AS bucket_slug,b.prefix,b.pool_key,b.cache_control FROM media_buckets b ORDER BY b.id LIMIT 201" >"$temp/routes.json"
+          python3 - "$temp/accounts.json" "$temp/routes.json" <<'PY'
+          import json,os,sys,urllib.request as u,urllib.parse as p,urllib.error as e
+          try:
+              tenants=json.load(open(sys.argv[1]))
+              buckets=json.load(open(sys.argv[2]))
+              if len(tenants)>100 or len(buckets)>200: raise ValueError("bounded audit")
+              lookup={t["tenant_id"]:t for t in tenants}
+              if len(lookup)!=len(tenants): raise ValueError("duplicate account rows")
+              base="https://api.cloudflare.com/client/v4/accounts/"+os.environ["CLOUDFLARE_ACCOUNT_ID"]
+              headers={"Authorization":"Bearer "+os.environ["CLOUDFLARE_API_TOKEN"]}
+              def read(path):
+                  with u.urlopen(u.Request(base+path,headers=headers),timeout=10) as r: return json.load(r)
+              found=read("/storage/kv/namespaces?per_page=100")
+              matches=[x for x in found["result"] if x["title"]=="mkety-media-directory"]
+              if not found.get("success") or len(matches)!=1: raise ValueError("KV discovery")
+              kv=matches[0]["id"]
+              eligible=lambda t: t["tenant_status"]=="active" and t["paid_current"]==1 and t["usage_cap"]==0
+              inactive=lambda t:t["tenant_status"] in ("pending","closed","suspended")
+              counts=dict(accounts_checked=len(tenants),eligible_paid_accounts=sum(eligible(t) for t in tenants),active_paid_at_delivery_cap=sum(t["tenant_status"]=="active" and t["paid_current"]==1 and t["usage_cap"]==1 for t in tenants),eligible_paid_sync_blocked=sum(eligible(t) and t["synced_blocked"]!=0 for t in tenants),inactive_sync_not_blocked=sum(inactive(t) and t["synced_blocked"]!=1 for t in tenants),buckets_checked=len(buckets),eligible_paid_buckets=0,eligible_paid_buckets_open=0,eligible_paid_buckets_missing_or_mismatched=0,eligible_paid_buckets_blocked=0,inactive_buckets=0,inactive_buckets_open=0,route_mismatches=0,route_missing=0,route_sync_disagreement=0)
+              for b in buckets:
+                  t=lookup[b["tenant_id"]]
+                  if eligible(t): counts["eligible_paid_buckets"]+=1
+                  if inactive(t): counts["inactive_buckets"]+=1
+                  key=p.quote(t["tenant_slug"]+"/"+b["bucket_slug"],safe="")
+                  try: route=read("/storage/kv/namespaces/"+kv+"/values/"+key)
+                  except e.HTTPError as err:
+                      if err.code!=404: raise
+                      err.close()
+                      route=None
+                  if route is None: counts["route_missing"]+=1
+                  valid=bool(route and route.get("tenantId")==b["tenant_id"] and route.get("bucketId")==b["bucket_id"] and route.get("prefix")==b["prefix"] and route.get("poolKey")==b["pool_key"] and route.get("cacheControl")==b["cache_control"])
+                  if route is not None and not valid: counts["route_mismatches"]+=1
+                  if route is not None and bool(route.get("deliveryBlocked"))!=bool(t["synced_blocked"]): counts["route_sync_disagreement"]+=1
+                  if eligible(t):
+                      if not valid: counts["eligible_paid_buckets_missing_or_mismatched"]+=1
+                      elif route.get("deliveryBlocked"): counts["eligible_paid_buckets_blocked"]+=1
+                      else: counts["eligible_paid_buckets_open"]+=1
+                  if inactive(t) and route is not None and not route.get("deliveryBlocked"): counts["inactive_buckets_open"]+=1
+              print(json.dumps({"customer_continuity":counts},sort_keys=True))
+              if any(counts[k] for k in ("eligible_paid_sync_blocked","eligible_paid_buckets_missing_or_mismatched","eligible_paid_buckets_blocked","inactive_buckets_open","inactive_sync_not_blocked","route_mismatches","route_missing","route_sync_disagreement")): sys.exit(1)
+          except Exception as err:
+              print("Customer continuity audit incomplete: "+type(err).__name__,file=sys.stderr)
+              sys.exit(1)
+          PY
