@@ -1,0 +1,65 @@
+name: Media usage reconciliation diagnostic (read only)
+on:
+  push:
+    branches: [audit/media-postrelease-20261217]
+    paths: [.github/workflows/media-usage-reconciliation-audit.yml]
+permissions:
+  contents: read
+jobs:
+  audit:
+    if: github.ref == 'refs/heads/audit/media-postrelease-20261217'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Compare maintenance query and safe reference queries
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import datetime as dt, json, os, urllib.request as u, urllib.error as e
+          base="https://api.cloudflare.com/client/v4/accounts/"+os.environ["CLOUDFLARE_ACCOUNT_ID"]
+          headers={"Authorization":"Bearer "+os.environ["CLOUDFLARE_API_TOKEN"]}
+          def api(path,body=None):
+              h=dict(headers)
+              if body is not None: h["Content-Type"]="text/plain" if isinstance(body,str) else "application/json"
+              data=None if body is None else body.encode() if isinstance(body,str) else json.dumps(body).encode()
+              try:
+                  with u.urlopen(u.Request(base+path,headers=h,data=data),timeout=25) as r:
+                      return r.status,json.load(r)
+              except e.HTTPError as err:
+                  err.close()
+                  return err.code,{}
+          code,sched=api("/workers/scripts/mkety-media-maintenance/schedules")
+          crons=sched.get("result",[])
+          if isinstance(crons,dict): crons=crons.get("schedules",[])
+          print(json.dumps({"cron_status":code,"cron_count":len(crons),"expected_cron_present":any(isinstance(x,dict) and x.get("cron")=="*/10 * * * *" for x in crons)}))
+          sql_prefix="SELECT index1 AS tenantId, toDate(timestamp) AS day, SUM(double1 * _sample_interval) AS requests, SUM(double2 * _sample_interval) AS bytes FROM mkety_media_usage "
+          suffix=" GROUP BY tenantId, day ORDER BY day ASC"
+          now=dt.datetime.now(dt.timezone.utc)
+          start=max(now.date().replace(day=1),now.date()-dt.timedelta(days=2))
+          conditions={"maintenance_recent":"WHERE timestamp >= greatest(toStartOfMonth(now()), toStartOfDay(now() - INTERVAL 2 DAY))","month_reference":"WHERE timestamp >= toStartOfMonth(now())","literal_recent":f"WHERE timestamp >= toDateTime('{start.isoformat()} 00:00:00')"}
+          results={}
+          for label,where in conditions.items():
+              code,payload=api("/analytics_engine/sql",sql_prefix+where+suffix)
+              rows=payload.get("data")
+              ok=code==200 and isinstance(rows,list)
+              results[label]=rows if ok else None
+              print(json.dumps({"query":label,"http_status":code,"valid_rows":ok,"groups":len(rows) if ok else None,"requests":sum(round(float(x["requests"])) for x in rows) if ok else None,"bytes":sum(round(float(x["bytes"])) for x in rows) if ok else None}))
+          code,dbs=api("/d1/database?per_page=100")
+          matches=[x for x in dbs.get("result",[]) if x["name"]=="mkety-media"]
+          if code!=200 or len(matches)!=1: raise SystemExit("database discovery incomplete")
+          db=matches[0].get("uuid") or matches[0]["id"]
+          def query(sql):
+              code,r=api("/d1/database/"+db+"/query",{"sql":sql})
+              if code!=200 or not r.get("success"): raise SystemExit("read-only D1 query unsuccessful")
+              return r["result"][0]["results"]
+          rows=query("SELECT tenant_id,usage_date,delivery_requests,delivered_bytes FROM media_usage_daily WHERE usage_date>=date('now','start of month')")
+          known={x["id"] for x in query("SELECT id FROM media_tenants LIMIT 101")}
+          if len(known)>100: raise SystemExit("bounded account check exceeded")
+          a=results["month_reference"]
+          if a is not None:
+              bykey={(str(x["tenantId"]),str(x["day"])):(round(float(x["requests"])),round(float(x["bytes"]))) for x in a}
+              d={(str(x["tenant_id"]),str(x["usage_date"])):(x["delivery_requests"],x["delivered_bytes"]) for x in rows}
+              print(json.dumps({"unknown_analytics_tenant_groups":sum(t not in known for t,day in bykey),"analytics_groups_missing_d1":len(set(bykey)-set(d)),"d1_groups_missing_analytics":len(set(d)-set(bykey)),"groups_with_different_totals":sum(d.get(k)!=v for k,v in bykey.items()),"d1_month_requests":sum(x[0] for x in d.values()),"d1_month_bytes":sum(x[1] for x in d.values())}))
+          PY
