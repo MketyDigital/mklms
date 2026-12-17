@@ -1,14 +1,14 @@
 name: Mkety Media isolated read-only production audit
 on:
   push:
-    branches: [repair/media-safe-enforcement-20261216]
+    branches: [audit/media-postrelease-20261217]
     paths: [.github/workflows/media-readonly-audit.yml]
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   audit:
-    if: github.ref == 'refs/heads/repair/media-safe-enforcement-20261216'
+    if: github.ref == 'refs/heads/audit/media-postrelease-20261217'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
@@ -17,6 +17,9 @@ jobs:
       MEDIA_TELEGRAM_BOT_TOKEN: ${{ secrets.MEDIA_TELEGRAM_BOT_TOKEN || secrets.TELEGRAM_BOT_TOKEN }}
       MEDIA_MKETY_MAIL_API_KEY: ${{ secrets.MEDIA_MKETY_MAIL_API_KEY }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Read aggregate Media integrity checks only
         shell: bash
         run: |
@@ -51,16 +54,22 @@ jobs:
           if metrics=$(curl -fsS --max-time 20 "$base/analytics_engine/sql" -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" --data "SELECT index1 AS tenantId, toDate(timestamp) AS day, SUM(double1 * _sample_interval) AS requests, SUM(double2 * _sample_interval) AS bytes, MAX(_sample_interval) AS max_sample_interval FROM mkety_media_usage WHERE timestamp >= toStartOfMonth(now()) GROUP BY tenantId, day ORDER BY day ASC" 2>/dev/null); then
             printf '%s' "$metrics" | jq -e 'if (.data|type)=="array" then {analytics_query_ok:true,groups:(.data|length),requests:([.data[]|.requests|tonumber]|add//0),bytes:([.data[]|.bytes|tonumber]|add//0),max_sample_interval:([.data[]|.max_sample_interval|tonumber]|max//0)} else error("Unexpected Media analytics response") end'
           else echo "Indexed Media analytics query: unavailable"; exit 1; fi
+          query "SELECT COUNT(*) AS additive_tables FROM sqlite_master WHERE type='table' AND name IN ('media_upload_parts','media_route_sync_state','media_delivery_quota_monthly','media_customer_notices','media_delivery_quota_shadow')"
           # Verify existing release/rollback points and version metadata shape.
           # The API response can contain private binding information; print counts only.
           for worker in mkety-media-assets mkety-media mkety-media-maintenance; do
             version=$(curl -fsS "$base/workers/scripts/$worker/deployments?per_page=1" -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" | jq -er 'select(.success)|.result.deployments[0].versions|select(length==1 and .[0].percentage==100)|.[0].version_id')
-            curl -fsS "$base/workers/scripts/$worker/versions/$version" -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" | jq -e 'select(.success)|.result.resources.bindings|select(type=="array")|{existing_bindings:length,secret_bindings:([.[]|select(.type=="secret_text")]|length)}'
+            curl -fsS "$base/workers/scripts/$worker/versions/$version" -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" | jq -e 'select(.success)|.result as $v|$v.resources.bindings|select(type=="array")| . as $b | (map(select(.type=="plain_text")|{key:.name,value:.text})|from_entries) as $p | {existing_bindings:length,secret_bindings:([.[]|select(.type=="secret_text")]|length),version_created:$v.metadata.created_on,release_message_matches:(($v.annotations["workers/message"]//"")=="Media release acdd5ff52c0b0a57b00cca94a827a96de25c6202"),exact_start:($p.MEDIA_DELIVERY_QUOTA_START_MONTH//""),exact_cohort_count:(($p.MEDIA_DELIVERY_QUOTA_TENANTS//"")|split(",")|map(select(length>0))|length),batch:($p.MEDIA_DELIVERY_QUOTA_BATCH//""),shadow_from:($p.MEDIA_DELIVERY_QUOTA_SHADOW_FROM//""),shadow_until:($p.MEDIA_DELIVERY_QUOTA_SHADOW_UNTIL//""),shadow_cohort_count:(($p.MEDIA_DELIVERY_QUOTA_SHADOW_TENANTS//"")|split(",")|map(select(length>0))|length),notices:($p.MEDIA_CUSTOMER_NOTICES//""),email_notices:($p.MEDIA_CUSTOMER_EMAIL_NOTICES//""),telegram_binding: any($b[]; .name=="MEDIA_TELEGRAM_BOT_TOKEN" and .type=="secret_text"),mail_binding:any($b[]; .name=="MEDIA_MKETY_MAIL_API_KEY" and .type=="secret_text")}'
             printf 'Existing active version metadata verified for %s\n' "$worker"
           done
           shadow=$(query "SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name='media_delivery_quota_shadow'"|jq -er '.[0].n')
           if [[ "$shadow" == 1 ]]; then
             query "SELECT COUNT(*) AS observed_tenant_days,COALESCE(SUM(observed_requests),0) AS observed_requests,COALESCE(SUM(observed_bytes),0) AS observed_bytes,COALESCE(SUM(unknown_length_requests),0) AS unknown_length_requests,COALESCE(SUM(CASE WHEN observed_requests>=10000 THEN 1 ELSE 0 END),0) AS capped_days FROM media_delivery_quota_shadow WHERE usage_date<date('now')"
+          fi
+          if [[ "$shadow" == 1 ]]; then
+            query "SELECT COUNT(*) AS route_sync_rows,COALESCE(SUM(CASE WHEN blocked=1 THEN 1 ELSE 0 END),0) AS blocked_routes,MAX(synced_at) AS latest_sync FROM media_route_sync_state"
+            query "SELECT channel,status,COUNT(*) AS total FROM media_customer_notices GROUP BY channel,status"
+            query "SELECT COUNT(*) AS exact_ledger_rows FROM media_delivery_quota_monthly"
           fi
           # Read native R2 metadata directly, never fetch customer file contents.
           # Keep identifiers in runner memory and print only aggregate results.
@@ -100,3 +109,5 @@ jobs:
           print(json.dumps({"r2_expected":len(expected_map),"r2_size_verified":len(expected_map)-missing-mismatch,"r2_missing":missing,"r2_size_mismatch":mismatch,"r2_not_in_ready_metadata":len(actual.keys()-expected_map.keys()),"r2_list_requests":pages}))
           if missing or mismatch: sys.exit(1)
           PY
+          query "SELECT t.slug AS tenant_slug,b.slug AS bucket_slug,o.object_key,o.size_bytes FROM media_objects o JOIN media_buckets b ON b.id=o.bucket_id JOIN media_tenants t ON t.id=b.tenant_id WHERE t.status='active' AND b.public_read=1 AND b.pool_key='r2-global' AND o.status='ready' ORDER BY o.id LIMIT 3" >"$temp/assets.json"
+          python3 media-platform/scripts/release-asset-smoke.py "$temp/assets.json" "$temp/asset-baseline.json" before
