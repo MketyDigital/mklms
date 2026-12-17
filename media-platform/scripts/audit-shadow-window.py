@@ -1,5 +1,6 @@
 """Read-only, private-in-memory comparison of the verified Media shadow window."""
 import datetime as dt
+from decimal import Decimal
 import json
 import os
 import sys
@@ -61,9 +62,10 @@ def keyed(rows, tenant, day, columns):
         key = (str(row[tenant]), str(row[day]))
         if key in result:
             raise ValueError("duplicate group")
-        values = tuple(int(row[c]) for c in columns)
-        if any(v < 0 for v in values):
-            raise ValueError("negative measurement")
+        measured = tuple(Decimal(str(row[c])) for c in columns)
+        if any(not v.is_finite() or v < 0 or v != v.to_integral_value() for v in measured):
+            raise ValueError("non-integral or invalid measurement")
+        values = tuple(int(v) for v in measured)
         result[key] = values
     return result
 
