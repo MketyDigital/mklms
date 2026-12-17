@@ -49,6 +49,9 @@ jobs:
       - name: Quota regression tests (isolated SQLite)
         run: node --test tests/quota-regression.test.mjs
 
+      - name: Asset HEAD smoke regression tests
+        run: python3 -m unittest discover -s tests -p test_release_asset_smoke.py
+
       - name: Validate guarded release scripts
         run: |
           bash -n scripts/release-existing-production.sh
