@@ -15,9 +15,15 @@ jobs:
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          RELEASE_EMAIL: ${{ vars.MEDIA_CUSTOMER_EMAIL_NOTICES }}
+          RELEASE_EXACT_START: ${{ vars.MEDIA_DELIVERY_QUOTA_START_MONTH }}
+          RELEASE_EXACT_TENANTS: ${{ vars.MEDIA_DELIVERY_QUOTA_TENANTS }}
         run: |
           python3 - <<'PY'
           import datetime as dt, json, os, urllib.request as u, urllib.error as e
+          gates={"email_disabled":os.environ.get("RELEASE_EMAIL")!="true","exact_start_empty":not os.environ.get("RELEASE_EXACT_START","").strip(),"exact_cohort_empty":not os.environ.get("RELEASE_EXACT_TENANTS","").strip()}
+          print(json.dumps({"release_gates":gates}))
+          if not all(gates.values()): raise SystemExit("release configuration requires review")
           base="https://api.cloudflare.com/client/v4/accounts/"+os.environ["CLOUDFLARE_ACCOUNT_ID"]
           headers={"Authorization":"Bearer "+os.environ["CLOUDFLARE_API_TOKEN"]}
           def api(path,body=None):
