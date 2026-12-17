@@ -62,4 +62,21 @@ jobs:
               bykey={(str(x["tenantId"]),str(x["day"])):(round(float(x["requests"])),round(float(x["bytes"]))) for x in a}
               d={(str(x["tenant_id"]),str(x["usage_date"])):(x["delivery_requests"],x["delivered_bytes"]) for x in rows}
               print(json.dumps({"unknown_analytics_tenant_groups":sum(t not in known for t,day in bykey),"analytics_groups_missing_d1":len(set(bykey)-set(d)),"d1_groups_missing_analytics":len(set(d)-set(bykey)),"groups_with_different_totals":sum(d.get(k)!=v for k,v in bykey.items()),"d1_month_requests":sum(x[0] for x in d.values()),"d1_month_bytes":sum(x[1] for x in d.values())}))
+          # Estimate impact of reconciling the current month before any repair is merged.
+          if a is None: raise SystemExit("reference analytics unavailable; do not merge")
+          limits=query("SELECT t.id AS tenant_id,COALESCE(c.delivery_bytes,p.delivery_bytes)+(SELECT COALESCE(SUM(a.delivery_bytes),0) FROM media_tenant_addons a WHERE a.tenant_id=t.id AND datetime(a.starts_at)<=datetime('now') AND datetime(a.ends_at)>datetime('now')) AS byte_limit,COALESCE(c.delivery_requests,p.delivery_requests)+(SELECT COALESCE(SUM(a.delivery_requests),0) FROM media_tenant_addons a WHERE a.tenant_id=t.id AND datetime(a.starts_at)<=datetime('now') AND datetime(a.ends_at)>datetime('now')) AS request_limit FROM media_tenants t JOIN media_plans p ON p.code=t.plan_code LEFT JOIN media_tenant_commercial_terms c ON c.tenant_id=t.id JOIN media_subscriptions s ON s.tenant_id=t.id WHERE t.status='active' AND s.status='active' AND datetime(s.current_period_end)>datetime('now')")
+          recent=results["literal_recent"]
+          if recent is None: raise SystemExit("literal query unavailable; do not merge")
+          recentmap={(str(x["tenantId"]),str(x["day"])):(round(float(x["requests"])),round(float(x["bytes"]))) for x in recent}
+          projected={**d,**bykey}
+          recentprojected={**d,**recentmap}
+          def total(mapping,tenant):
+              pairs=[pair for (t,day),pair in mapping.items() if t==tenant]
+              return sum(p[0] for p in pairs),sum(p[1] for p in pairs)
+          def capped(mapping,limit):
+              requests,bytes_=total(mapping,limit["tenant_id"])
+              return requests>=limit["request_limit"] or bytes_>=limit["byte_limit"]
+          counts={"paid_accounts_checked":len(limits),"paid_accounts_at_cap_current":sum(capped(d,l) for l in limits),"paid_accounts_at_cap_projected_recent":sum(capped(recentprojected,l) for l in limits),"paid_accounts_at_cap_projected_month":sum(capped(projected,l) for l in limits),"newly_capped_by_reconciliation":sum(capped(projected,l) and not capped(d,l) for l in limits)}
+          print(json.dumps({"reconciliation_impact":counts}))
+          if counts["paid_accounts_at_cap_projected_recent"] or counts["paid_accounts_at_cap_projected_month"]: raise SystemExit("potential paying-customer cap; review before merge")
           PY
