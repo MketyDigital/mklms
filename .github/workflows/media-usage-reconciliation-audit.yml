@@ -11,7 +11,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Compare maintenance query and safe reference queries
+      - name: Verify first post-release accounting reconciliation
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -84,5 +84,11 @@ jobs:
               return requests>=limit["request_limit"] or bytes_>=limit["byte_limit"]
           counts={"paid_accounts_checked":len(limits),"paid_accounts_at_cap_current":sum(capped(d,l) for l in limits),"paid_accounts_at_cap_projected_recent":sum(capped(recentprojected,l) for l in limits),"paid_accounts_at_cap_projected_month":sum(capped(projected,l) for l in limits),"newly_capped_by_reconciliation":sum(capped(projected,l) and not capped(d,l) for l in limits)}
           print(json.dumps({"reconciliation_impact":counts}))
-          if counts["paid_accounts_at_cap_projected_recent"] or counts["paid_accounts_at_cap_projected_month"]: raise SystemExit("potential paying-customer cap; review before merge")
+          if counts["paid_accounts_at_cap_projected_recent"] or counts["paid_accounts_at_cap_projected_month"]: raise SystemExit("potential paying-customer cap; review")
+          old_requests=21960
+          old_bytes=42606872625
+          d1_requests=sum(x[0] for x in d.values())
+          d1_bytes=sum(x[1] for x in d.values())
+          print(json.dumps({"postrelease_reconciliation":{"prior_requests":old_requests,"prior_bytes":old_bytes,"current_requests":d1_requests,"current_bytes":d1_bytes,"advanced_since_failure":d1_requests>old_requests and d1_bytes>old_bytes}}))
+          if not(d1_requests>old_requests and d1_bytes>old_bytes): raise SystemExit("reconciliation has not yet advanced; inspect scheduled execution")
           PY
