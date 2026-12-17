@@ -1,3 +1,4 @@
+import { buildUsageQuery } from "./usage-query";
 import { quotaEnabled } from "./delivery-quota";
 
 import { notifyCustomers, type NoticeEnv } from "./notifications";
@@ -21,15 +22,7 @@ function uid(){return crypto.randomUUID();}
 
 async function analyticsRows(env:Env):Promise<UsageRow[]>{
   if(!env.CLOUDFLARE_ACCOUNT_ID||!env.CLOUDFLARE_API_TOKEN) throw new Error("Media analytics credentials unavailable");
-  const sql=[
-    "SELECT index1 AS tenantId, toDate(timestamp) AS day,",
-    "SUM(double1 * _sample_interval) AS requests,",
-    "SUM(double2 * _sample_interval) AS bytes",
-    "FROM mkety_media_usage",
-    new Date().getUTCHours()===0 && new Date().getUTCMinutes()<15 ? "WHERE timestamp >= toStartOfMonth(now())" : "WHERE timestamp >= greatest(toStartOfMonth(now()), toStartOfDay(now() - INTERVAL 2 DAY))",
-    "GROUP BY tenantId, day",
-    "ORDER BY day ASC"
-  ].join(" ");
+  const sql=buildUsageQuery(new Date());
   const response=await fetch("https://api.cloudflare.com/client/v4/accounts/"+env.CLOUDFLARE_ACCOUNT_ID+"/analytics_engine/sql",{
     method:"POST",
     headers:{Authorization:"Bearer "+env.CLOUDFLARE_API_TOKEN},

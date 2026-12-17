@@ -246,3 +246,23 @@ test("notice policy respects stages and does not backfill stale renewals",async(
  await notices.notifyCustomers({MEDIA_CUSTOMER_NOTICES:"false"},true,{});
  await notices.notifyCustomers({MEDIA_CUSTOMER_NOTICES:"true",MEDIA_MKETY_MAIL_API_KEY:"test",MEDIA_CUSTOMER_EMAIL_NOTICES:"false"},true,{});
 });
+
+test("maintenance analytics query uses verified literal UTC bounds, including month edges",async()=>{
+ const ts=(await import("typescript")).default;
+ const source=ts.transpileModule(read("workers/usage-query.ts"),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
+ const {buildUsageQuery}=await import("data:text/javascript;base64,"+Buffer.from(source).toString("base64"));
+ const cases=[
+   ["2026-12-17T15:00:00Z","2026-12-15"],
+   ["2026-12-17T00:10:00Z","2026-12-01"],
+   ["2026-12-17T00:15:00Z","2026-12-15"],
+   ["2027-01-01T16:00:00Z","2027-01-01"],
+   ["2027-01-02T16:00:00Z","2027-01-01"],
+   ["2028-03-01T00:00:00Z","2028-03-01"],
+   ["2026-12-17T01:00:00+05:00","2026-12-14"]
+ ];
+ for(const [date,bound] of cases){
+   const sql=buildUsageQuery(new Date(date));
+   assert.equal(sql,"SELECT index1 AS tenantId, toDate(timestamp) AS day, SUM(double1 * _sample_interval) AS requests, SUM(double2 * _sample_interval) AS bytes FROM mkety_media_usage WHERE timestamp >= toDateTime('"+bound+" 00:00:00') GROUP BY tenantId, day ORDER BY day ASC");
+ }
+ assert.match(read("workers/maintenance.ts"),/const sql=buildUsageQuery\(new Date\(\)\)/);
+});
