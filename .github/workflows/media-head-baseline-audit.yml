@@ -14,6 +14,11 @@ jobs:
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Run isolated regression tests
+        run: python3 -m unittest discover -s media-platform/tests -p test_release_asset_smoke.py
       - name: Inspect existing bindings, schema, routes and bounded HEAD samples
         shell: bash
         run: |
@@ -120,12 +125,14 @@ jobs:
                   stage="sample "+str(i)+" HEAD"
                   path="/".join(p.quote(str(row[k]),safe="") for k in ("tenant_slug","bucket_slug","object_key"))
                   segment_path="/".join([p.quote(row["tenant_slug"],safe=""),p.quote(row["bucket_slug"],safe=""),p.quote(row["object_key"],safe="/")])
-                  old=head(path)
-                  # Same object, only if slash-preserving encoding differs. No GET or body downloads.
-                  alternate=head(segment_path) if segment_path!=path and old.get("status")!=200 and route_matches and not route.get("deliveryBlocked") and paid else None
-                  curl_agent=head(path,"curl/8.5.0") if old.get("status")==403 and route_matches and not route.get("deliveryBlocked") and paid else None
-                  browser_agent=head(path,"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36") if old.get("status")==403 and route_matches and not route.get("deliveryBlocked") and paid else None
-                  out(curl_head=curl_agent,browser_head=browser_agent,sample=i,paid_current=paid,grace_expired=grace_expired,legacy_caps=caps,route_present=route is not None,route_matches=route_matches,route_blocked=bool(route and route.get("deliveryBlocked")),r2_metadata=r2,key_contains_slash="/" in row["object_key"],expected_length=int(row["size_bytes"]),original_head=old,slash_preserving_head=alternate)
+                  out(sample=i,paid_current=paid,grace_expired=grace_expired,legacy_caps=caps,route_matches=route_matches,route_blocked=bool(route and route.get("deliveryBlocked")),r2_metadata=r2)
+              stage="exact revised smoke"
+              import importlib.util
+              spec=importlib.util.spec_from_file_location("smoke","media-platform/scripts/release-asset-smoke.py")
+              smoke=importlib.util.module_from_spec(spec)
+              spec.loader.exec_module(smoke)
+              results=smoke.verify(samples)
+              out(revised_smoke=results)
               out(audit_completed=True)
           except Exception as err:
               out(audit_completed=False,stage=stage,error_type=type(err).__name__,http_status=err.code if isinstance(err,e.HTTPError) else None)
