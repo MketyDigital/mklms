@@ -37,14 +37,15 @@ jobs:
               found=[x for x in items if x.get(field)==value]
               if len(found)!=1: raise ValueError("Resource identity ambiguous")
               return found[0]
-          def head(path):
+          def head(path,agent=None):
               try:
-                  with opener.open(u.Request("https://assets.mkety.app/"+path,method="HEAD"),timeout=15) as resp:
-                      return {"status":resp.status,"length":int(resp.headers.get("Content-Length","-1"))}
+                  with opener.open(u.Request("https://assets.mkety.app/"+path,method="HEAD",headers={"User-Agent":agent} if agent else {}),timeout=15) as resp:
+                      return {"status":resp.status,"length":int(resp.headers.get("Content-Length","-1")),"worker_cache_header":resp.headers.get("X-Mkety-Cache") in ("HIT","MISS")}
               except e.HTTPError as err:
                   code=err.code
+                  result={"status":code,"cloudflare_challenge":err.headers.get("cf-mitigated","").lower()=="challenge","cloudflare_ray_present":bool(err.headers.get("cf-ray")),"worker_cache_header":err.headers.get("X-Mkety-Cache") in ("HIT","MISS"),"server_cloudflare":err.headers.get("server","").lower()=="cloudflare"}
                   err.close()
-                  return {"status":code}
+                  return result
               except e.URLError as err:
                   reason=err.reason
                   return {"error":"dns" if isinstance(reason,socket.gaierror) else "tls" if isinstance(reason,ssl.SSLError) else "timeout" if isinstance(reason,TimeoutError) else "network"}
@@ -122,7 +123,9 @@ jobs:
                   old=head(path)
                   # Same object, only if slash-preserving encoding differs. No GET or body downloads.
                   alternate=head(segment_path) if segment_path!=path and old.get("status")!=200 and route_matches and not route.get("deliveryBlocked") and paid else None
-                  out(sample=i,paid_current=paid,grace_expired=grace_expired,legacy_caps=caps,route_present=route is not None,route_matches=route_matches,route_blocked=bool(route and route.get("deliveryBlocked")),r2_metadata=r2,key_contains_slash="/" in row["object_key"],expected_length=int(row["size_bytes"]),original_head=old,slash_preserving_head=alternate)
+                  curl_agent=head(path,"curl/8.5.0") if old.get("status")==403 and route_matches and not route.get("deliveryBlocked") and paid else None
+                  browser_agent=head(path,"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36") if old.get("status")==403 and route_matches and not route.get("deliveryBlocked") and paid else None
+                  out(curl_head=curl_agent,browser_head=browser_agent,sample=i,paid_current=paid,grace_expired=grace_expired,legacy_caps=caps,route_present=route is not None,route_matches=route_matches,route_blocked=bool(route and route.get("deliveryBlocked")),r2_metadata=r2,key_contains_slash="/" in row["object_key"],expected_length=int(row["size_bytes"]),original_head=old,slash_preserving_head=alternate)
               out(audit_completed=True)
           except Exception as err:
               out(audit_completed=False,stage=stage,error_type=type(err).__name__,http_status=err.code if isinstance(err,e.HTTPError) else None)
