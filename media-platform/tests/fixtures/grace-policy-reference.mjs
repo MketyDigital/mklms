@@ -30,6 +30,7 @@ export function decideGrace(input){
    // Each write operation must also pass its own atomic storage/bucket/seat/file-size check.
    return current&&input.operationWithinLimit===true?{allowed:true,reason:"paid-operation",reserveNormal:false,debit:[]}:denied("write-restricted");
  }
+ if(typeof normalQuotaAvailable!=="boolean")return denied("quota-state-unavailable");
  if(current&&normalQuotaAvailable===true)return normal();
  if(provider!=="r2-global"||existingPublic!==true)return denied("grace-ineligible");
  const policyResolved=resolveGracePolicy(policy);
