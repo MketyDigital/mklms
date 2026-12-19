@@ -47,7 +47,7 @@ test("request and byte budgets, per-customer overrides, and zero grace are enfor
  assert.throws(()=>resolveGracePolicy({percent:101}));
 });
 test("no grace for private/new assets, external storage, suspension or invalid metering",()=>{
- for(const over of [{existingPublic:false},{provider:"external"},{securityHold:true},{accountStatus:"suspended"},{subscriptionStatus:"pending"},{requestedBytes:NaN},{requestedBytes:-1}]){
+ for(const over of [{existingPublic:false},{provider:"external"},{securityHold:true},{accountStatus:"suspended"},{subscriptionStatus:"pending"},{requestedBytes:NaN},{requestedBytes:-1},{normalQuotaAvailable:undefined}]){
    assert.equal(check({now:end,...over}).allowed,false);
  }
 });
