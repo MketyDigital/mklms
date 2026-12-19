@@ -1,0 +1,49 @@
+name: Media grace and shadow policy snapshot (read only)
+on:
+  push:
+    branches: [audit/media-postrelease-20261217]
+    paths: [.github/workflows/media-grace-policy-audit.yml]
+permissions:
+  contents: read
+jobs:
+  snapshot:
+    if: github.ref == 'refs/heads/audit/media-postrelease-20261217'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+    steps:
+      - name: Read current grace configuration and aggregate shadow progress
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request as u
+          try:
+              base="https://api.cloudflare.com/client/v4/accounts/"+os.environ["CLOUDFLARE_ACCOUNT_ID"]
+              headers={"Authorization":"Bearer "+os.environ["CLOUDFLARE_API_TOKEN"]}
+              def api(path,data=None):
+                  h={**headers,**({"Content-Type":"application/json"} if data is not None else {})}
+                  with u.urlopen(u.Request(base+path,headers=h,data=None if data is None else json.dumps(data).encode()),timeout=20) as r: obj=json.load(r)
+                  if not obj.get("success"): raise ValueError("API failed")
+                  return obj["result"]
+              ds=[x for x in api("/d1/database?per_page=100") if x["name"]=="mkety-media"]
+              if len(ds)!=1: raise ValueError("database ambiguous")
+              db=ds[0].get("uuid") or ds[0]["id"]
+              def q(sql): return api("/d1/database/"+db+"/query",{"sql":sql})[0]["results"]
+              settings=q("SELECT value_json FROM media_operator_settings WHERE key='enforcement' LIMIT 1")
+              policy=json.loads(settings[0]["value_json"]) if settings else {"graceDays":3,"suspendDeliveryAfterGrace":True}
+              print(json.dumps({"grace_policy":{"renewal_grace_days":policy.get("graceDays"),"suspend_after_grace":policy.get("suspendDeliveryAfterGrace"),"explicit_setting":bool(settings)}}))
+              print(json.dumps({"accounts":q("SELECT t.status,COALESCE(s.status,'missing') subscription_status,COUNT(*) AS total FROM media_tenants t LEFT JOIN media_subscriptions s ON s.tenant_id=t.id GROUP BY t.status,s.status")}))
+              print(json.dumps({"shadow_completed_days":q("SELECT usage_date,COUNT(*) AS observed_tenants,SUM(observed_requests) AS requests,SUM(observed_bytes) AS bytes,SUM(unknown_length_requests) AS unknown_lengths,SUM(CASE WHEN observed_requests>=10000 THEN 1 ELSE 0 END) AS capped_tenant_days FROM media_delivery_quota_shadow WHERE usage_date>='2026-12-18' AND usage_date<'2026-12-25' AND usage_date<date('now') GROUP BY usage_date ORDER BY usage_date")}))
+              print(json.dumps({"current_usage":q("SELECT COALESCE(SUM(delivery_requests),0) AS requests,COALESCE(SUM(delivered_bytes),0) AS bytes FROM media_usage_daily WHERE usage_date>=date('now','start of month')")}))
+              for worker in ("mkety-media-assets","mkety-media","mkety-media-maintenance"):
+                  versions=api("/workers/scripts/"+worker+"/deployments?per_page=1")["deployments"][0]["versions"]
+                  if len(versions)!=1 or versions[0]["percentage"]!=100: raise ValueError("unexpected deployment")
+                  v=api("/workers/scripts/"+worker+"/versions/"+versions[0]["version_id"])
+                  b={x["name"]:x["text"] for x in v["resources"]["bindings"] if x["type"]=="plain_text"}
+                  print(json.dumps({"worker":worker,"release_matches":v.get("annotations",{}).get("workers/message")=="Media release c1d8ce68f9a7b2e4e3a48f31ce328a13f2275285","exact_enabled":bool(b.get("MEDIA_DELIVERY_QUOTA_START_MONTH")),"shadow_from":b.get("MEDIA_DELIVERY_QUOTA_SHADOW_FROM"),"shadow_until":b.get("MEDIA_DELIVERY_QUOTA_SHADOW_UNTIL"),"shadow_cohort_count":len([x for x in b.get("MEDIA_DELIVERY_QUOTA_SHADOW_TENANTS","").split(",") if x.strip()]),"email_notices":b.get("MEDIA_CUSTOMER_EMAIL_NOTICES")}))
+          except Exception as e:
+              print("Read-only audit incomplete: "+type(e).__name__)
+              raise SystemExit(1)
+          PY
