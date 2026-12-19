@@ -5,7 +5,7 @@ import {DatabaseSync} from "node:sqlite";
 import ts from "typescript";
 const read=p=>readFileSync(new URL("../"+p,import.meta.url),"utf8");
 const compiled=ts.transpileModule(read("workers/grace-policy.ts"),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
-const {resolveGracePolicy,graceBudget,reserveGraceEpisodes,reserveGraceSql}=await import("data:text/javascript;base64,"+Buffer.from(compiled).toString("base64"));
+const {resolveGracePolicy,graceBudget,reserveGraceEpisodes,reserveGraceSql,issueRenewalGrace}=await import("data:text/javascript;base64,"+Buffer.from(compiled).toString("base64"));
 function fixture(){
  const db=new DatabaseSync(":memory:");
  db.exec(read("schema.d1.sql"));
@@ -92,5 +92,27 @@ test("wrapper rejects unavailable accounting and uses real atomic SQL",async()=>
   assert.equal(await reserveGraceEpisodes(f.binding,"t",f.cycle,f.month,2),"allowed");
   assert.equal(await reserveGraceEpisodes(f.binding,"t",f.cycle,f.month,100),"limit");
   assert.equal(await reserveGraceEpisodes({prepare(){throw Error("offline")}},"t",f.cycle,f.month,1),"unavailable");
+ }finally{f.db.close()}
+});
+
+test("renewal issuance derives actual expiry and effective limits and never replaces consumed counters",async()=>{
+ const f=fixture();
+ try{
+  assert.equal(await issueRenewalGrace(f.binding,"t",resolveGracePolicy(),"v2"),"unchanged");
+  assert.equal(f.reserve("t",f.cycle,null,20).length,1);
+  assert.equal(await issueRenewalGrace(f.binding,"t",resolveGracePolicy(),"v3"),"unchanged");
+  f.db.prepare("INSERT OR REPLACE INTO media_delivery_grace_episodes(tenant_id,kind,cycle,anchor_at,deadline_at,policy_version,limit_bytes,limit_requests) SELECT tenant_id,kind,cycle,anchor_at,deadline_at,'reset',limit_bytes,limit_requests FROM media_delivery_grace_episodes WHERE tenant_id='t' AND kind='renewal'").run();
+  assert.equal(f.counters()[1].used_bytes,20);
+  assert.equal(f.counters()[1].used_requests,1);
+  const anchor=f.now-5,cycle=new Date(anchor*1000).toISOString().replace(".000Z","Z");
+  f.db.prepare("UPDATE media_subscriptions SET status='past_due',current_period_end=? WHERE tenant_id='other'").run(cycle);
+  f.db.exec("INSERT INTO media_tenant_commercial_terms(tenant_id,base_plan_code,delivery_bytes,delivery_requests) VALUES ('other','starter',1000,200)");
+  assert.equal(await issueRenewalGrace(f.binding,"other",resolveGracePolicy({renewalHours:0}),"v1"),"unchanged");
+  assert.equal(await issueRenewalGrace(f.binding,"other",resolveGracePolicy(),"v1"),"created");
+  const row=f.db.prepare("SELECT cycle,anchor_at,deadline_at,limit_bytes,limit_requests FROM media_delivery_grace_episodes WHERE tenant_id='other' AND kind='renewal'").get();
+  assert.deepEqual({...row},{cycle,anchor_at:anchor,deadline_at:anchor+72*3600,limit_bytes:50,limit_requests:10});
+  assert.equal(await issueRenewalGrace(f.binding,"other",resolveGracePolicy({renewalHours:24}),"v2"),"unchanged");
+  assert.equal(f.db.prepare("SELECT deadline_at FROM media_delivery_grace_episodes WHERE tenant_id='other' AND kind='renewal'").get().deadline_at,anchor+72*3600);
+  assert.throws(()=>f.db.exec("INSERT INTO media_delivery_grace_episodes(tenant_id,kind,cycle,anchor_at,deadline_at,policy_version,limit_bytes,limit_requests) VALUES ('other','quota','invalid',999999999999999,1000000000000000,'test',1,1)"));
  }finally{f.db.close()}
 });
