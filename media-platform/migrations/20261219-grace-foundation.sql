@@ -27,3 +27,12 @@ WHEN NEW.tenant_id<>OLD.tenant_id OR NEW.kind<>OLD.kind OR NEW.cycle<>OLD.cycle
 BEGIN
   SELECT RAISE(ABORT,'immutable grace episode');
 END;
+
+-- Even an accidental INSERT OR REPLACE must not restart a consumed episode.
+CREATE TRIGGER IF NOT EXISTS media_delivery_grace_no_replace
+BEFORE INSERT ON media_delivery_grace_episodes
+WHEN EXISTS (SELECT 1 FROM media_delivery_grace_episodes
+  WHERE tenant_id=NEW.tenant_id AND kind=NEW.kind AND cycle=NEW.cycle)
+BEGIN
+  SELECT RAISE(IGNORE);
+END;
