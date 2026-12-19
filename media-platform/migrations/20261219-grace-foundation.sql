@@ -13,8 +13,8 @@ CREATE TABLE IF NOT EXISTS media_delivery_grace_episodes (
   used_bytes INTEGER NOT NULL DEFAULT 0 CHECK(typeof(used_bytes)='integer' AND used_bytes BETWEEN 0 AND limit_bytes),
   used_requests INTEGER NOT NULL DEFAULT 0 CHECK(typeof(used_requests)='integer' AND used_requests BETWEEN 0 AND limit_requests),
   PRIMARY KEY(tenant_id,kind,cycle),
-  CHECK((kind='renewal' AND cycle=strftime('%Y-%m-%dT%H:%M:%SZ',anchor_at,'unixepoch') AND deadline_at-anchor_at<=604800)
-     OR (kind='quota' AND cycle=date(anchor_at,'unixepoch','start of month') AND deadline_at-anchor_at<=259200))
+  CHECK((kind='renewal' AND cycle IS strftime('%Y-%m-%dT%H:%M:%SZ',anchor_at,'unixepoch') AND deadline_at-anchor_at<=604800)
+     OR (kind='quota' AND cycle IS date(anchor_at,'unixepoch','start of month') AND deadline_at-anchor_at<=259200))
 );
 
 CREATE TRIGGER IF NOT EXISTS media_delivery_grace_immutable
