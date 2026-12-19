@@ -62,3 +62,45 @@ export async function reserveGraceEpisodes(db:D1Database,tenantId:string,renewal
     return result.results.length===expected?"allowed":result.results.length===0?"limit":"unavailable";
   }catch{return "unavailable";}
 }
+
+
+// The trusted scheduler/control plane supplies an already validated policy and
+// its version. The database, not the caller, derives the original renewal
+// deadline and effective plan/add-on limits. A retry never replaces a row.
+// This does not issue quota-breach episodes or enable grace in delivery.
+export const issueRenewalGraceSql=`WITH entitlement AS (
+  SELECT t.id AS tenant_id,unixepoch(s.current_period_end) AS anchor_at,
+    COALESCE(c.delivery_bytes,p.delivery_bytes)+COALESCE(SUM(a.delivery_bytes),0) AS normal_bytes,
+    COALESCE(c.delivery_requests,p.delivery_requests)+COALESCE(SUM(a.delivery_requests),0) AS normal_requests
+  FROM media_tenants t JOIN media_plans p ON p.code=t.plan_code
+  JOIN media_subscriptions s ON s.tenant_id=t.id
+  LEFT JOIN media_tenant_commercial_terms c ON c.tenant_id=t.id
+  LEFT JOIN media_tenant_addons a ON a.tenant_id=t.id
+    AND datetime(a.starts_at)<=datetime('now') AND datetime(a.ends_at)>datetime('now')
+  WHERE t.id=?1 AND t.status='active' AND s.status IN ('active','past_due')
+    AND unixepoch(s.current_period_end)<=unixepoch('now')
+    AND COALESCE(c.overage_mode,p.overage_mode)='hard-cap'
+  GROUP BY t.id
+), bounded AS (
+  SELECT tenant_id,anchor_at,anchor_at+?2*3600 AS deadline_at,
+    MIN(?4,CAST(normal_bytes/100.0*?3 AS INTEGER)) AS budget_bytes,
+    MIN(?5,CAST(normal_requests/100.0*?3 AS INTEGER)) AS budget_requests
+  FROM entitlement
+)
+INSERT INTO media_delivery_grace_episodes(tenant_id,kind,cycle,anchor_at,deadline_at,policy_version,limit_bytes,limit_requests)
+SELECT tenant_id,'renewal',strftime('%Y-%m-%dT%H:%M:%SZ',anchor_at,'unixepoch'),anchor_at,deadline_at,?6,budget_bytes,budget_requests
+FROM bounded
+WHERE anchor_at>=0 AND deadline_at>unixepoch('now') AND budget_bytes>0 AND budget_requests>0
+ON CONFLICT(tenant_id,kind,cycle) DO NOTHING
+RETURNING cycle`;
+
+export async function issueRenewalGrace(db:D1Database,tenantId:string,policy:GracePolicy,policyVersion:string):Promise<"created"|"unchanged"|"unavailable">{
+  try{
+    if(!tenantId||!policyVersion||policyVersion.length>128)return "unavailable";
+    const p=resolveGracePolicy(policy);
+    if(p.renewalHours===0||p.percent===0||p.maxBytes===0||p.maxRequests===0)return "unchanged";
+    const result=await db.prepare(issueRenewalGraceSql).bind(tenantId,p.renewalHours,p.percent,p.maxBytes,p.maxRequests,policyVersion).all();
+    if(!result.success||!Array.isArray(result.results)||result.results.length>1)return "unavailable";
+    return result.results.length===1?"created":"unchanged";
+  }catch{return "unavailable";}
+}
